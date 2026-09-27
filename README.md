@@ -75,8 +75,9 @@ Overall severity is CRITICAL if any critical finding exists, otherwise WARNING
 if any warning exists. With no detected problems, any UNKNOWN finding makes the
 overall result UNKNOWN, with `coverage: partial`. Otherwise it is PASS when at
 least one check passed. UNKNOWN means **incomplete assessment**, not unhealthy.
-Coverage refers only to the checks selected for this run. A PASS is not a claim
-that every component is healthy.
+“Complete for selected checks” means every selected implemented diagnostic
+obtained usable evidence. It does not mean every SMART attribute or possible
+storage failure mode was assessed. A PASS is not a claim that every component is healthy.
 
 Exit codes: **0** no detected issues in completed selected checks; **1** warning
 or critical finding; **2** usage/report-writing error; **3** incomplete assessment
@@ -181,8 +182,8 @@ physical-drive discovery and read-only SMART/NVMe queries. The only subprocesses
 
 ```text
 /usr/bin/lsblk --json --nodeps --output NAME,TYPE
-/usr/sbin/smartctl -n standby,2 -H -A -j -- /dev/sdX
-/usr/sbin/smartctl -n standby,2 -H -A -j -d nvme,0xffffffff -- /dev/nvmeXnY
+/usr/sbin/smartctl -n standby,2 -H -A -j -i -c -l error -l selftest -- /dev/sdX
+/usr/sbin/smartctl -n standby,2 -H -A -j -i -c -d nvme,0xffffffff -- /dev/nvmeXnY
 ```
 
 `hdX` is also supported. Commands use explicit argv, deadlines and bounded output.
@@ -222,7 +223,21 @@ but do not prove a new error occurred today. Reallocated sectors, unsafe shutdow
 error-log entry counts, power cycles/hours and busy time are historical INFO;
 nonzero counters alone are not current failures. No generic ATA SSD wear formula or
 universal drive temperature limit is used. Firmware's NVMe temperature warning is
-interpreted; the numeric temperature is context. A PASS cannot predict future failure.
+interpreted alongside exposed composite limits. A PASS cannot predict future failure.
+
+Storage history includes recognized ATA UDMA CRC counters (transport/link history),
+database-identified WD Blue SA510 unexpected power losses, ATA error-log counts,
+and NVMe lifetime counters as INFO. No baseline is stored: the program cannot tell
+whether these counters are increasing. SMART self-test failures not superseded
+by a later successful extended test warrant WARNING for investigation, with age
+and current condition unknown. A successful old test does not establish current
+health. Reading self-test logs never starts a test.
+
+NVMe composite temperatures are compared with controller-provided composite
+limits. Individual sensors are displayed; a sensor at or above the composite
+warning reference gets INFO explaining that its own limit is unavailable.
+Controller temperature warning bits still warrant WARNING. Neither a universal
+SSD cutoff nor a generic ATA temperature threshold is imposed.
 
 ## JSON and privacy
 

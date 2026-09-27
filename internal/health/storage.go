@@ -194,33 +194,49 @@ func (c *Collector) driveHealth() {
 	}
 }
 
+type ataErrorLog struct {
+	Count *uint64 `json:"count"`
+}
+
+type ataSelfTestLog struct {
+	Total    *uint64 `json:"error_count_total"`
+	Outdated *uint64 `json:"error_count_outdated"`
+}
+
 type SMART struct {
-	Status *struct {
+	Model       string                    `json:"model_name"`
+	InDatabase  bool                      `json:"in_smartctl_database"`
+	ErrorLog    map[string]ataErrorLog    `json:"ata_smart_error_log"`
+	SelfTestLog map[string]ataSelfTestLog `json:"ata_smart_self_test_log"`
+	Status      *struct {
 		Passed *bool `json:"passed"`
 	} `json:"smart_status"`
 	NVMe *struct {
-		UnsafeShutdowns *uint64  `json:"unsafe_shutdowns"`
-		ErrorEntries    *uint64  `json:"num_err_log_entries"`
-		PowerCycles     *uint64  `json:"power_cycles"`
-		PowerHours      *uint64  `json:"power_on_hours"`
-		BusyMinutes     *uint64  `json:"controller_busy_time"`
-		CriticalWarning *uint64  `json:"critical_warning"`
-		Used            *float64 `json:"percentage_used"`
-		MediaErrors     *uint64  `json:"media_errors"`
-		Spare           *float64 `json:"available_spare"`
-		SpareThreshold  *float64 `json:"available_spare_threshold"`
+		TemperatureSensors []*float64 `json:"temperature_sensors"`
+		UnsafeShutdowns    *uint64    `json:"unsafe_shutdowns"`
+		ErrorEntries       *uint64    `json:"num_err_log_entries"`
+		PowerCycles        *uint64    `json:"power_cycles"`
+		PowerHours         *uint64    `json:"power_on_hours"`
+		BusyMinutes        *uint64    `json:"controller_busy_time"`
+		CriticalWarning    *uint64    `json:"critical_warning"`
+		Used               *float64   `json:"percentage_used"`
+		MediaErrors        *uint64    `json:"media_errors"`
+		Spare              *float64   `json:"available_spare"`
+		SpareThreshold     *float64   `json:"available_spare_threshold"`
 	} `json:"nvme_smart_health_information_log"`
 	ATA *struct {
 		Table []struct {
 			ID   int    `json:"id"`
 			Name string `json:"name"`
 			Raw  struct {
-				Value uint64 `json:"value"`
+				Value *uint64 `json:"value"`
 			} `json:"raw"`
 		} `json:"table"`
 	} `json:"ata_smart_attributes"`
 	Temperature *struct {
-		Current *float64 `json:"current"`
+		Current      *float64 `json:"current"`
+		OperatingMax *float64 `json:"op_limit_max"`
+		CriticalMax  *float64 `json:"critical_limit_max"`
 	} `json:"temperature"`
 }
 
@@ -234,6 +250,32 @@ func ParseSMART(b []byte) (SMART, error) {
 		return s, err
 	}
 	invalid := false
+	for key, dest := range map[string]any{
+		"model_name": &s.Model, "in_smartctl_database": &s.InDatabase,
+		"ata_smart_error_log": &s.ErrorLog, "ata_smart_self_test_log": &s.SelfTestLog,
+	} {
+		if raw, ok := fields[key]; ok && json.Unmarshal(raw, dest) != nil {
+			invalid = true
+			// Never evaluate partially decoded history.
+			switch key {
+			case "model_name":
+				s.Model = ""
+			case "in_smartctl_database":
+				s.InDatabase = false
+			case "ata_smart_error_log":
+				s.ErrorLog = nil
+			case "ata_smart_self_test_log":
+				s.SelfTestLog = nil
+			}
+		}
+	}
+	for _, log := range s.SelfTestLog {
+		if log.Total != nil && log.Outdated != nil && *log.Outdated > *log.Total {
+			s.SelfTestLog = nil
+			invalid = true
+			break
+		}
+	}
 	if raw, ok := fields["smart_status"]; ok {
 		if json.Unmarshal(raw, &s.Status) != nil {
 			s.Status = nil
@@ -275,6 +317,22 @@ func ParseSMART(b []byte) (SMART, error) {
 	if s.Temperature != nil && s.Temperature.Current != nil && (*s.Temperature.Current < -273.15 || *s.Temperature.Current > 1000) {
 		s.Temperature = nil
 		invalid = true
+	}
+	if s.Temperature != nil {
+		for _, limit := range []**float64{&s.Temperature.OperatingMax, &s.Temperature.CriticalMax} {
+			if *limit != nil && (**limit <= -273.15 || **limit > 1000) {
+				*limit = nil
+				invalid = true
+			}
+		}
+	}
+	if s.NVMe != nil {
+		for i, temp := range s.NVMe.TemperatureSensors {
+			if temp != nil && (*temp <= -273.15 || *temp > 1000) {
+				s.NVMe.TemperatureSensors[i] = nil
+				invalid = true
+			}
+		}
 	}
 	if s.NVMe != nil && s.NVMe.CriticalWarning != nil && *s.NVMe.CriticalWarning > 255 {
 		s.NVMe.CriticalWarning = nil
@@ -366,12 +424,39 @@ func (c *Collector) evaluateSMART(id, name string, s SMART, code int) {
 	}
 	if s.ATA != nil {
 		for _, a := range s.ATA.Table {
-			if a.ID == 5 && a.Name == "Reallocated_Sector_Ct" && a.Raw.Value > 0 {
-				history = append(history, fmt.Sprintf("reallocated sector raw count=%d; vendor semantics and trend require review", a.Raw.Value))
+			if a.Raw.Value == nil {
+				continue
 			}
-			if ((a.ID == 197 && a.Name == "Current_Pending_Sector") || (a.ID == 198 && a.Name == "Offline_Uncorrectable")) && a.Raw.Value > 0 {
-				warn(fmt.Sprintf("ATA pending/uncorrectable sector attribute %d=%d", a.ID, a.Raw.Value), "pending/uncorrectable sector evidence")
+			if a.ID == 199 && a.Name == "UDMA_CRC_Error_Count" && *a.Raw.Value > 0 {
+				history = append(history, fmt.Sprintf("UDMA CRC errors=%d (lifetime transport/link counter, not media failure)", *a.Raw.Value))
 			}
+			// Restrict this vendor attribute to the validated family and database label.
+			if s.InDatabase && strings.HasPrefix(s.Model, "WD Blue SA510 ") && a.ID == 174 && a.Name == "Unexpected_Power_Loss" {
+				history = append(history, fmt.Sprintf("unexpected power losses=%d (lifetime)", *a.Raw.Value))
+			}
+			if a.ID == 5 && a.Name == "Reallocated_Sector_Ct" && *a.Raw.Value > 0 {
+				history = append(history, fmt.Sprintf("reallocated sector raw count=%d; vendor semantics and trend require review", *a.Raw.Value))
+			}
+			if ((a.ID == 197 && a.Name == "Current_Pending_Sector") || (a.ID == 198 && a.Name == "Offline_Uncorrectable")) && *a.Raw.Value > 0 {
+				warn(fmt.Sprintf("ATA pending/uncorrectable sector attribute %d=%d", a.ID, *a.Raw.Value), "pending/uncorrectable sector evidence")
+			}
+		}
+	}
+	for _, kind := range []string{"summary", "extended"} {
+		if log, ok := s.ErrorLog[kind]; ok && log.Count != nil {
+			history = append(history, fmt.Sprintf("ATA %s error log count=%d (lifetime)", kind, *log.Count))
+		}
+	}
+	for _, kind := range []string{"standard", "extended"} {
+		log, ok := s.SelfTestLog[kind]
+		if !ok || log.Total == nil || log.Outdated == nil {
+			continue
+		}
+		if *log.Total > 0 {
+			history = append(history, fmt.Sprintf("ATA %s self-test failures=%d; superseded by successful extended test=%d", kind, *log.Total, *log.Outdated))
+		}
+		if *log.Total > *log.Outdated {
+			warn("ATA self-test log contains failures not superseded by a successful extended test; age and current condition unknown", "unresolved ATA self-test failure")
 		}
 	}
 	if code&224 != 0 {
@@ -379,6 +464,35 @@ func (c *Collector) evaluateSMART(id, name string, s SMART, code int) {
 	}
 	if s.Temperature != nil && s.Temperature.Current != nil {
 		details = append(details, fmt.Sprintf("temperature %.0f°C (no universal drive limit applied)", *s.Temperature.Current))
+	}
+	if s.NVMe != nil {
+		// These limits describe composite temperature, not each sensor's threshold.
+		if temp := s.Temperature; temp != nil {
+			for _, limit := range []struct {
+				name  string
+				value *float64
+			}{{"warning", temp.OperatingMax}, {"critical", temp.CriticalMax}} {
+				if limit.value == nil {
+					continue
+				}
+				details = append(details, fmt.Sprintf("composite %s limit %.0f°C", limit.name, *limit.value))
+				if temp.Current != nil && *temp.Current >= *limit.value {
+					warn("composite temperature reached device "+limit.name+" limit", "NVMe temperature limit")
+					if limit.name == "critical" {
+						sev = Critical
+					}
+				}
+			}
+		}
+		for i, temp := range s.NVMe.TemperatureSensors {
+			if temp == nil {
+				continue
+			}
+			details = append(details, fmt.Sprintf("sensor %d temperature %.0f°C", i+1, *temp))
+			if s.Temperature != nil && s.Temperature.OperatingMax != nil && *temp >= *s.Temperature.OperatingMax {
+				c.add(id+fmt.Sprintf(".sensor.%d", i+1), "Storage", Info, "NVMe sensor exceeds composite reference limit", fmt.Sprintf("%s: sensor %d=%.0f°C; composite warning limit=%.0f°C; sensor-specific limit unavailable", name, i+1, *temp, *s.Temperature.OperatingMax), "smartctl JSON", "A composite threshold is not a sensor-specific fault threshold; controller temperature warning bits are evaluated separately.", "Review controller temperature warnings and vendor sensor limits.")
+			}
+		}
 	}
 	if sev == Warning || sev == Critical {
 		why = "The drive reports a health condition or historical errors that deserve investigation."
@@ -396,7 +510,7 @@ func (c *Collector) evaluateSMART(id, name string, s SMART, code int) {
 	}
 	c.add(id, "Storage", sev, summary, strings.Join(details, "; "), "smartctl JSON", why, next)
 	if len(history) > 1 {
-		c.add(id+".history", "Storage", Info, "Drive lifetime/history counters", strings.Join(history, "; "), "smartctl JSON/status", "Cumulative counters alone do not establish a current failure.", "Compare trends and vendor documentation; no self-test is started by this tool.")
+		c.add(id+".history", "Storage", Info, "Drive lifetime/history counters", strings.Join(append(history, "no baseline stored; whether counters are increasing is unknown"), "; "), "smartctl JSON/status", "Cumulative counters alone do not establish a current failure.", "Compare trends and vendor documentation; no self-test is started by this tool.")
 	}
 	if code&7 != 0 {
 		c.unknown(id+".coverage", "Storage", "smartctl", fmt.Sprintf("%s: incomplete query (status bits %d); device access, standby, or unsupported command", name, code&7))

@@ -177,8 +177,73 @@ WARNING from the failed ABRT service and UNKNOWN SMART access. The discovered
 physical devices are a WD Blue SA510 SATA SSD and Samsung 990 EVO NVMe SSD; encrypted
 volumes above both did not interfere with discovery. An explicit completed-feature
 attempt using `sudo -n -- ./bin/thelio-health storage --privileged --json` stopped
-with `sudo: a password is required`. No privileged storage evidence was obtained;
-real-drive healthy/failing conclusions remain unverified. Fixtures validate both
+with `sudo: a password is required`. At that stage no privileged storage evidence was obtained;
+the subsequent user-run validation is recorded below. Fixtures validate both
 protocol policies and secure subprocess behavior. Run the documented command from
 an authorized terminal to complete hardware validation; do not infer health from
 these fixture results.
+
+
+## Post-validation storage audit
+
+The user's privileged run on WD Blue SA510 2.5 2TB and Samsung SSD 990 EVO 1TB
+reported PASS with complete selected-check coverage, corroborated by independent
+smartctl 7.5 output. The audit found evidence omissions, not a false healthy
+conclusion for those supplied values. The original `-H -A` query did not request
+ATA logs or NVMe capabilities; status-bit handling alone therefore did not cover
+ATA error/self-test logs. Queries now additionally read identification,
+capabilities and (ATA only) existing error/self-test logs. No tests are executed.
+
+Policy and authoritative semantics:
+
+- ATA ID 199 plus exact `UDMA_CRC_Error_Count` label is lifetime transport/link
+  history, INFO even when nonzero; it is not NAND/media-failure evidence.
+- Unexpected power losses are INFO only with ID 174, exact
+  `Unexpected_Power_Loss` label, smartctl database identification, and the
+  validated WD Blue SA510 model family. No arbitrary vendor ID interpretation.
+  The installed `/usr/share/smartmontools/drivedb.h` (7.5/6204, 2026-07-20)
+  matches SA510 2TB and explicitly
+  maps 174 to this raw counter. The release database documents the same attribute
+  mapping for the earlier SA510 1000GB entry; see the upstream
+  [drive database](https://github.com/smartmontools/smartmontools/blob/RELEASE_7_5/smartmontools/drivedb.h).
+  This is context like NVMe unsafe shutdowns, not a claim of identical protocol
+  semantics or data loss. Neither counter establishes whether events continue.
+- ATA summary/extended error-log counts are INFO, including zero. Historical
+  exit bits remain INFO as fallback. No current warning is inferred from count.
+- Standard/extended self-test JSON supplies total failures and failures outdated
+  by a newer successful extended test. Unoutdated failures warrant investigation
+  (WARNING), not a claim of current failure or recency. Superseded failures stay
+  INFO. Success adds no current-health credit. Missing counters are not zeros;
+  malformed counters make coverage partial. Aborted/in-progress tests do not
+  increment smartctl's failure totals. We do not invent wall-clock age from
+  wrapping power-on-hour timestamps. See smartctl 7.5's
+  [ATA JSON producer](https://github.com/smartmontools/smartmontools/blob/RELEASE_7_5/smartmontools/ataprint.cpp).
+- Composite temperature limits apply to composite temperature; sensor locations
+  and accuracy are implementation-specific. Crossing a composite reference with
+  an individual sensor is visible INFO, not an invented sensor-specific failure.
+  Actual controller warning bits still apply. Composite warning/critical limits
+  produce WARNING/CRITICAL respectively. No universal SSD/ATA limit is introduced.
+  Sources: [smartctl NVMe JSON producer](https://github.com/smartmontools/smartmontools/blob/RELEASE_7_5/smartmontools/nvmeprint.cpp)
+  and [libnvme definitions](https://github.com/linux-nvme/libnvme/blob/master/src/nvme/types.h).
+
+`smart-wd-sa510.json` and `smart-samsung-990-evo.json` are minimal reconstructions
+from the values supplied in the validation report, using smartctl 7.5's JSON
+layout. They are not copies of the full raw documents, which were not provided.
+The SATA fixture retains only the reported successful extended-test entry;
+unprovided timestamps and identifiers are omitted. Serial numbers, WWNs, EUI-64,
+namespace identifiers and raw messages are absent. Privacy regression tests inject
+synthetic identifiers and verify ordinary JSON, human output and redacted JSON.
+
+Coverage still describes usable evidence for implemented selected diagnostics,
+not exhaustive SMART interpretation. All new fields are allowlisted; identification
+is used only for policy gating and is never copied into reports.
+
+Audit validation: gofmt check, `go vet ./...`, `go test ./...`,
+`go test -race ./...`, binary build and `git diff --check` passed with
+`GOCACHE=/tmp/thelio-health-go-cache` (the default cache was sandbox read-only).
+All three rebuilt privileged report modes were attempted with `sudo -n` outside
+the sandbox and stopped at `sudo: a password is required`. Therefore no new live
+report or live redaction result was obtained in this session. The supplied host
+report remains the latest live evidence; fixture replay remains PASS with SATA
+CRC/power-loss/error-log INFO and visible NVMe sensor temperatures. A terminal
+rerun of the rebuilt binary is still required for post-change hardware validation.

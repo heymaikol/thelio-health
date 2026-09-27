@@ -224,3 +224,112 @@ func TestRedactedStorageFaultKeepsCondition(t *testing.T) {
 		}
 	}
 }
+
+// Values supplied by host validation; JSON layout checked against smartctl 7.5.
+func TestValidatedHardwareSMART(t *testing.T) {
+	for _, tc := range []struct {
+		file, old, replacement string
+		want                   Severity
+		evidence               string
+	}{
+		{"smart-wd-sa510.json", "", "", Pass, "unexpected power losses=676"},
+		{"smart-wd-sa510.json", "", "", Pass, "UDMA CRC errors=9"},
+		{"smart-wd-sa510.json", "", "", Pass, "no baseline stored"},
+		{"smart-wd-sa510.json", `"summary"`, `"extended"`, Pass, "ATA extended error log count=0"},
+		{"smart-wd-sa510.json", `"current": 39`, `"current": 90`, Pass, "temperature 90°C"},
+		{"smart-samsung-990-evo.json", `"op_limit_max": 85`, `"unused_limit": 85`, Pass, "sensor 1 temperature 68°C"},
+		{"smart-wd-sa510.json", `"count": 0`, `"count": 9`, Pass, "error log count=9"},
+		{"smart-wd-sa510.json", `"error_count_total": 0`, `"error_count_total": 1`, Warning, "unresolved ATA self-test failure"},
+		{"smart-wd-sa510.json", `"error_count_total": 0`, `"error_count_total": 1, "error_count_outdated": 1`, Pass, "superseded by successful extended test=1"},
+		{"smart-samsung-990-evo.json", "", "", Pass, "unsafe shutdowns=387"},
+		{"smart-samsung-990-evo.json", "", "", Pass, "sensor 1 temperature 68°C"},
+		{"smart-samsung-990-evo.json", `"current": 60`, `"current": 85`, Warning, "NVMe temperature limit"},
+		{"smart-samsung-990-evo.json", `"op_limit_max": 85`, `"op_limit_max": 85, "critical_limit_max": 60`, Critical, "NVMe temperature limit"},
+		// Composite thresholds cannot establish a sensor-specific fault, but the
+		// hotter sensor must remain visible, including the missing-limit caveat.
+		{"smart-samsung-990-evo.json", "68,", "90,", Pass, "sensor-specific limit unavailable"},
+		{"smart-samsung-990-evo.json", `"critical_warning": 0`, `"critical_warning": 2`, Warning, "NVMe controller warning"},
+	} {
+		t.Run(tc.file+tc.evidence, func(t *testing.T) {
+			data := string(fixture(t, tc.file))
+			if tc.old != "" {
+				if !strings.Contains(data, tc.old) {
+					t.Fatal("fixture mutation did not match")
+				}
+				// Replace outdated separately to avoid duplicate JSON keys.
+				if strings.Contains(tc.replacement, `"error_count_outdated"`) {
+					data = strings.Replace(data, `"error_count_outdated": 0`, `"error_count_outdated": 1`, 1)
+					tc.replacement = `"error_count_total": 1`
+				}
+				data = strings.Replace(data, tc.old, tc.replacement, 1)
+			}
+			c := machine(t)
+			c.Options.StorageOnly = true
+			override(c, "smartctl", Result{Stdout: []byte(data)})
+			r := c.Collect(context.Background(), "test")
+			if r.Overall != tc.want || r.Coverage != "complete for selected checks" {
+				t.Fatalf("unexpected report: %+v", r)
+			}
+			raw, _ := json.Marshal(r)
+			if !strings.Contains(string(raw), tc.evidence) {
+				t.Fatalf("missing %q in %s", tc.evidence, raw)
+			}
+		})
+	}
+}
+
+func TestSMARTConservativeHistoryAndPrivacy(t *testing.T) {
+	for _, change := range []string{"unknown model", "unknown label", "unknown database", "privacy"} {
+		data := string(fixture(t, "smart-wd-sa510.json"))
+		switch change {
+		case "unknown model":
+			data = strings.ReplaceAll(data, "WD Blue SA510 2.5 2TB", "Other drive")
+		case "unknown label":
+			data = strings.ReplaceAll(data, "Unexpected_Power_Loss", "Vendor_Specific")
+		case "unknown database":
+			data = strings.ReplaceAll(data, `"in_smartctl_database": true`, `"in_smartctl_database": false`)
+		}
+		// Synthetic secrets only; no host identifiers belong in fixtures.
+		data = strings.Replace(data, "{", `{"serial_number":"PRIVATE-SERIAL","wwn":{"id":"PRIVATE-WWN"},"nvme_namespaces":[{"eui64":{"ext_id":"PRIVATE-EUI"}}],`, 1)
+		c := machine(t)
+		c.Options.StorageOnly = true
+		override(c, "smartctl", Result{Stdout: []byte(data)})
+		r := c.Collect(context.Background(), "test")
+		raw, _ := json.Marshal(r)
+		if change != "privacy" && strings.Contains(string(raw), "unexpected power losses") {
+			t.Fatal("interpreted unrecognized vendor attribute")
+		}
+		var human strings.Builder
+		if err := Render(&human, r, false); err != nil {
+			t.Fatal(err)
+		}
+		r.Redact()
+		redacted, _ := json.Marshal(r)
+		if strings.Contains(string(raw)+human.String()+string(redacted), "PRIVATE-") {
+			t.Fatal("identifier leak")
+		}
+	}
+	for _, field := range []string{
+		`"ata_smart_error_log":{"summary":{"count":-1}}`,
+		`"ata_smart_self_test_log":{"standard":{"error_count_total":0,"error_count_outdated":1}}`,
+		`"nvme_smart_health_information_log":{"temperature_sensors":[-999]}`,
+		`"temperature":{"op_limit_max":-999}`,
+	} {
+		c := machine(t)
+		c.Options.StorageOnly = true
+		override(c, "smartctl", Result{Stdout: []byte(`{"smart_status":{"passed":true},` + field + `}`)})
+		r := c.Collect(context.Background(), "test")
+		if r.Overall != Unknown || r.Coverage != "partial" {
+			t.Fatalf("invalid evidence accepted: %+v", r)
+		}
+	}
+}
+
+func TestStorageRequestsReadOnlyHistory(t *testing.T) {
+	for _, name := range []string{"sda", "nvme0n1"} {
+		args := strings.Join(smartArgs(name), " ")
+		if !strings.Contains(args, "-i -c") || (name == "sda" && !strings.Contains(args, "-l error -l selftest")) {
+			t.Fatal("required evidence not requested", args)
+		}
+	}
+}

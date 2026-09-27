@@ -1,0 +1,125 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ],
+    "exit_status": 0
+  },
+  "model_name": "WD Blue SA510 2.5 2TB",
+  "in_smartctl_database": true,
+  "smart_status": {
+    "passed": true
+  },
+  "temperature": {
+    "current": 39
+  },
+  "ata_smart_attributes": {
+    "table": [
+      {
+        "id": 5,
+        "name": "Reallocated_Sector_Ct",
+        "raw": {
+          "value": 0
+        }
+      },
+      {
+        "id": 9,
+        "name": "Power_On_Hours",
+        "raw": {
+          "value": 7984
+        }
+      },
+      {
+        "id": 12,
+        "name": "Power_Cycle_Count",
+        "raw": {
+          "value": 2376
+        }
+      },
+      {
+        "id": 170,
+        "name": "Grown_Bad_Blocks",
+        "raw": {
+          "value": 0
+        }
+      },
+      {
+        "id": 171,
+        "name": "Program_Fail_Count",
+        "raw": {
+          "value": 0
+        }
+      },
+      {
+        "id": 172,
+        "name": "Erase_Fail_Count",
+        "raw": {
+          "value": 0
+        }
+      },
+      {
+        "id": 174,
+        "name": "Unexpected_Power_Loss",
+        "raw": {
+          "value": 676
+        }
+      },
+      {
+        "id": 187,
+        "name": "Reported_Uncorrect",
+        "raw": {
+          "value": 0
+        }
+      },
+      {
+        "id": 188,
+        "name": "Command_Timeout",
+        "raw": {
+          "value": 0
+        }
+      },
+      {
+        "id": 199,
+        "name": "UDMA_CRC_Error_Count",
+        "raw": {
+          "value": 9
+        }
+      },
+      {
+        "id": 232,
+        "name": "Available_Reservd_Space",
+        "value": 100,
+        "thresh": 1
+      }
+    ]
+  },
+  "ata_smart_error_log": {
+    "summary": {
+      "count": 0
+    }
+  },
+  "ata_smart_self_test_log": {
+    "standard": {
+      "error_count_total": 0,
+      "error_count_outdated": 0,
+      "table": [
+        {
+          "type": {
+            "value": 2,
+            "string": "Extended offline"
+          },
+          "status": {
+            "value": 0,
+            "string": "Completed without error",
+            "passed": true
+          }
+        }
+      ]
+    }
+  }
+}

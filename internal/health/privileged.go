@@ -94,10 +94,12 @@ func validStorageDevice(path string) bool {
 }
 
 func smartArgs(name string) []string {
-	args := []string{"-n", "standby,2", "-H", "-A", "-j"}
+	args := []string{"-n", "standby,2", "-H", "-A", "-j", "-i", "-c"}
 	// Force controller-wide data even when newer smartctl supports per-namespace logs.
 	if nvmeName.MatchString(name) {
 		args = append(args, "-d", "nvme,0xffffffff")
+	} else {
+		args = append(args, "-l", "error", "-l", "selftest")
 	}
 	return append(args, "--", "/dev/"+name)
 }

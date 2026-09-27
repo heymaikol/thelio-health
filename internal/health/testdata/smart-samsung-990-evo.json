@@ -1,0 +1,43 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ],
+    "exit_status": 0
+  },
+  "model_name": "Samsung SSD 990 EVO 1TB",
+  "smart_status": {
+    "passed": true
+  },
+  "temperature": {
+    "current": 60,
+    "op_limit_max": 85
+  },
+  "nvme_composite_temperature_threshold": {
+    "warning": 85
+  },
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0,
+    "temperature": 60,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 1,
+    "unsafe_shutdowns": 387,
+    "media_errors": 0,
+    "num_err_log_entries": 0,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0,
+    "temperature_sensors": [
+      68,
+      60
+    ],
+    "power_cycles": 1592,
+    "power_on_hours": 1961,
+    "controller_busy_time": 1314
+  }
+}
