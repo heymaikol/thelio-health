@@ -108,8 +108,16 @@ Local validation on the Thelio (Go 1.27.0, RPM 6.0.2) produced identical binarie
 from different checkout paths with a fresh build cache, and identical tarball/RPM
 checksums across repeated builds. RPM installation/removal was exercised with a
 user-owned temporary database and relocated payload; all payload files were removed.
-Rootless verification had only expected ownership differences. A system-wide sudo
-installation and the first hosted workflow run remain manual release gates.
+Rootless verification had only expected ownership differences. The maintainer also
+validated system-wide RPM installation, the packaged standard check, and removal
+on the Fedora 44 Thelio using the `af32294` candidate. Checksums and binary identity
+matched; the check reported the expected WARNING (one failed service, five
+unavailable checks), and RPM confirmed removal. The first hosted workflow run
+remains to be verified after the approved tag push.
+
+Use [the v0.1.0 release notes](releases/v0.1.0.md) when reviewing that draft:
+`gh release edit v0.1.0 --notes-file docs/releases/v0.1.0.md`.
+
 Checksums detect corruption, not malicious replacement of both an asset and its
 checksum. Module checksums/verification and action pins help constrain inputs;
 they do not constitute a fully hardened supply chain. No signing keys or artifact
