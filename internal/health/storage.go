@@ -115,7 +115,11 @@ func (c *Collector) storage() {
 		c.add("storage.smart.skipped", "Storage", Info, "Drive health checks skipped", "Quick mode skips SMART device queries", "mode", "", "")
 		return
 	}
-	r = c.command("lsblk", "--json", "--nodeps", "--output", "NAME,TYPE")
+	c.driveHealth()
+}
+
+func (c *Collector) driveHealth() {
+	r := c.command("lsblk", "--json", "--nodeps", "--output", "NAME,TYPE")
 	var devices struct {
 		Devices []struct {
 			Name string `json:"name"`
@@ -131,17 +135,37 @@ func (c *Collector) storage() {
 		return
 	}
 	count := 0
+	seen := map[string]bool{}
 	for _, d := range devices.Devices {
 		if d.Type != "disk" || strings.HasPrefix(d.Name, "zram") || strings.HasPrefix(d.Name, "loop") || !regexp.MustCompile(`^[a-zA-Z0-9_-]+$`).MatchString(d.Name) {
 			continue
 		}
 		id := fmt.Sprintf("storage.smart.%d", count)
+		// Query whole sd/hd disks and one namespace per NVMe controller. Logical
+		// layers appear separately in lsblk; their physical disks are still listed.
+		if !storageDeviceName.MatchString(d.Name) {
+			c.unknown(id, "Storage", "lsblk", d.Name+": virtual or unsupported disk interface; no SMART query attempted")
+			count++
+			continue
+		}
+		key := d.Name
+		if match := nvmeName.FindStringSubmatch(d.Name); match != nil {
+			key = match[1]
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		count++
-		r = c.command("smartctl", "-n", "standby", "-H", "-A", "-j", "/dev/"+d.Name)
+		r = c.command("smartctl", smartArgs(d.Name)...)
 		smart, err := ParseSMART(r.Stdout)
 		failingBits := r.Code >= 0 && r.Code <= 255 && r.Code&24 != 0
 		if r.Failure != "" && !smart.usable() && !failingBits {
-			c.unknown(id, "Storage", "smartctl", d.Name+": "+failure(r))
+			hint := ""
+			if r.Failure == "permission denied" && !c.Options.Privileged {
+				hint = "; optional read-only access: sudo ./bin/thelio-health storage --privileged"
+			}
+			c.unknown(id, "Storage", "smartctl", d.Name+": "+failure(r)+hint)
 			continue
 		}
 		if r.Failure != "" {
@@ -154,7 +178,16 @@ func (c *Collector) storage() {
 			}
 			c.unknown(id+".parse", "Storage", "smartctl", "Some SMART fields are invalid; independent valid health fields are still evaluated")
 		}
+		start := len(c.report.Findings)
 		c.evaluateSMART(id, d.Name, smart, r.Code)
+		if err != nil || r.Failure != "" {
+			for i := start; i < len(c.report.Findings); i++ {
+				if c.report.Findings[i].Severity == Pass {
+					c.report.Findings[i].Severity = Unknown
+					c.report.Findings[i].Evidence += "; incomplete response; healthy conclusion unavailable"
+				}
+			}
+		}
 	}
 	if count == 0 {
 		c.unknown("storage.devices", "Storage", "lsblk", "No physical disks visible")
@@ -166,6 +199,11 @@ type SMART struct {
 		Passed *bool `json:"passed"`
 	} `json:"smart_status"`
 	NVMe *struct {
+		UnsafeShutdowns *uint64  `json:"unsafe_shutdowns"`
+		ErrorEntries    *uint64  `json:"num_err_log_entries"`
+		PowerCycles     *uint64  `json:"power_cycles"`
+		PowerHours      *uint64  `json:"power_on_hours"`
+		BusyMinutes     *uint64  `json:"controller_busy_time"`
 		CriticalWarning *uint64  `json:"critical_warning"`
 		Used            *float64 `json:"percentage_used"`
 		MediaErrors     *uint64  `json:"media_errors"`
@@ -182,7 +220,7 @@ type SMART struct {
 		} `json:"table"`
 	} `json:"ata_smart_attributes"`
 	Temperature *struct {
-		Current float64 `json:"current"`
+		Current *float64 `json:"current"`
 	} `json:"temperature"`
 }
 
@@ -234,6 +272,14 @@ func ParseSMART(b []byte) (SMART, error) {
 			invalid = true
 		}
 	}
+	if s.Temperature != nil && s.Temperature.Current != nil && (*s.Temperature.Current < -273.15 || *s.Temperature.Current > 1000) {
+		s.Temperature = nil
+		invalid = true
+	}
+	if s.NVMe != nil && s.NVMe.CriticalWarning != nil && *s.NVMe.CriticalWarning > 255 {
+		s.NVMe.CriticalWarning = nil
+		invalid = true
+	}
 	if invalid || !s.usable() {
 		return s, fmt.Errorf("missing or invalid SMART fields")
 	}
@@ -241,25 +287,32 @@ func ParseSMART(b []byte) (SMART, error) {
 }
 
 func (c *Collector) evaluateSMART(id, name string, s SMART, code int) {
-	if code < 0 || code > 255 {
+	invalidExit := code < 0 || code > 255
+	if invalidExit {
 		c.unknown(id+".exit", "Storage", "smartctl", "Command did not return a SMART bitmask")
 		code = 0
 	}
 	sev := Unknown
 	details := []string{name}
 	why, next := "", ""
+	history := []string{name}
+	conditions := []string{}
+	nvmeWarning := s.NVMe != nil && s.NVMe.CriticalWarning != nil && *s.NVMe.CriticalWarning != 0
 	if s.Status != nil && s.Status.Passed != nil {
 		sev = Pass
 		details = append(details, fmt.Sprintf("overall SMART passed=%t", *s.Status.Passed))
-		if !*s.Status.Passed {
+		if !*s.Status.Passed && !nvmeWarning {
 			sev = Critical
+			conditions = append(conditions, "SMART overall failure")
 		}
 	}
-	if code&24 != 0 {
+	if code&16 != 0 || (code&8 != 0 && !nvmeWarning) {
 		sev = Critical
+		conditions = append(conditions, "failing/prefail SMART status")
 		details = append(details, fmt.Sprintf("SMART failing/prefail status bits: %d", code))
 	}
-	warn := func(detail string) {
+	warn := func(detail, condition string) {
+		conditions = append(conditions, condition)
 		details = append(details, detail)
 		if sev != Critical {
 			sev = Warning
@@ -273,43 +326,78 @@ func (c *Collector) evaluateSMART(id, name string, s SMART, code int) {
 			}
 			details = append(details, fmt.Sprintf("NVMe critical_warning=0x%x", *n.CriticalWarning))
 			if *n.CriticalWarning != 0 {
-				sev = Critical
+				warn("controller warning bits: spare=0x01, temperature=0x02, reliability=0x04, read-only=0x08, volatile backup=0x10, persistent memory=0x20", "NVMe controller warning")
+				if *n.CriticalWarning&0x3c != 0 {
+					sev = Critical
+				}
 			}
 		}
 		if n.Used != nil {
 			details = append(details, fmt.Sprintf("endurance used %.0f%%", *n.Used))
 			if *n.Used >= 100 {
-				warn("estimated endurance consumed; this alone does not mean failure")
+				warn("estimated endurance consumed; this alone does not mean failure", "estimated endurance consumed")
 			}
 		}
-		if n.MediaErrors != nil && *n.MediaErrors > 0 {
-			warn(fmt.Sprintf("media/data integrity errors=%d (lifetime)", *n.MediaErrors))
+		if n.MediaErrors != nil {
+			detail := fmt.Sprintf("media/data integrity errors=%d (lifetime)", *n.MediaErrors)
+			if *n.MediaErrors > 0 {
+				warn(detail, "lifetime media/data integrity errors")
+			} else {
+				details = append(details, detail)
+			}
+		}
+		if n.Spare != nil && n.SpareThreshold != nil {
+			details = append(details, fmt.Sprintf("spare %.0f%%; threshold %.0f%%", *n.Spare, *n.SpareThreshold))
 		}
 		if n.Spare != nil && n.SpareThreshold != nil && *n.Spare < *n.SpareThreshold {
-			warn("available spare below device threshold")
+			warn(fmt.Sprintf("available spare %.0f%% below device threshold %.0f%%", *n.Spare, *n.SpareThreshold), "spare below device threshold")
+		}
+		for _, item := range []struct {
+			name  string
+			value *uint64
+		}{
+			{"unsafe shutdowns", n.UnsafeShutdowns}, {"error log entries", n.ErrorEntries},
+			{"power cycles", n.PowerCycles}, {"power-on hours", n.PowerHours}, {"controller busy minutes", n.BusyMinutes},
+		} {
+			if item.value != nil {
+				history = append(history, fmt.Sprintf("%s=%d (lifetime)", item.name, *item.value))
+			}
 		}
 	}
 	if s.ATA != nil {
 		for _, a := range s.ATA.Table {
+			if a.ID == 5 && a.Name == "Reallocated_Sector_Ct" && a.Raw.Value > 0 {
+				history = append(history, fmt.Sprintf("reallocated sector raw count=%d; vendor semantics and trend require review", a.Raw.Value))
+			}
 			if ((a.ID == 197 && a.Name == "Current_Pending_Sector") || (a.ID == 198 && a.Name == "Offline_Uncorrectable")) && a.Raw.Value > 0 {
-				warn(fmt.Sprintf("ATA pending/uncorrectable sector attribute %d=%d", a.ID, a.Raw.Value))
+				warn(fmt.Sprintf("ATA pending/uncorrectable sector attribute %d=%d", a.ID, a.Raw.Value), "pending/uncorrectable sector evidence")
 			}
 		}
 	}
 	if code&224 != 0 {
-		warn(fmt.Sprintf("SMART historical attribute/error/self-test bits=%d", code&224))
+		history = append(history, fmt.Sprintf("SMART historical attribute/error/self-test bits=%d; age and resolution unknown", code&224))
 	}
-	if s.Temperature != nil {
-		details = append(details, fmt.Sprintf("temperature %.0f°C (no universal drive limit applied)", s.Temperature.Current))
+	if s.Temperature != nil && s.Temperature.Current != nil {
+		details = append(details, fmt.Sprintf("temperature %.0f°C (no universal drive limit applied)", *s.Temperature.Current))
 	}
 	if sev == Warning || sev == Critical {
 		why = "The drive reports a health condition or historical errors that deserve investigation."
 		next = "Verify backups first; review the full SMART report and error trends before deciding on replacement."
 	}
+	if sev == Pass && (code&7 != 0 || invalidExit) {
+		sev = Unknown
+	}
 	if sev == Unknown {
 		next = "Check device permissions, SMART support, and whether the device is asleep; no drive failure was established."
 	}
-	c.add(id, "Storage", sev, "Drive health report", strings.Join(details, "; "), "smartctl JSON", why, next)
+	summary := "Drive health report"
+	if len(conditions) > 0 {
+		summary += ": " + strings.Join(conditions, ", ")
+	}
+	c.add(id, "Storage", sev, summary, strings.Join(details, "; "), "smartctl JSON", why, next)
+	if len(history) > 1 {
+		c.add(id+".history", "Storage", Info, "Drive lifetime/history counters", strings.Join(history, "; "), "smartctl JSON/status", "Cumulative counters alone do not establish a current failure.", "Compare trends and vendor documentation; no self-test is started by this tool.")
+	}
 	if code&7 != 0 {
 		c.unknown(id+".coverage", "Storage", "smartctl", fmt.Sprintf("%s: incomplete query (status bits %d); device access, standby, or unsupported command", name, code&7))
 	}

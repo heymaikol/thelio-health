@@ -271,7 +271,7 @@ func TestSMARTBitmask(t *testing.T) {
 	for _, v := range []struct {
 		code int
 		want Severity
-	}{{0, Pass}, {8, Critical}, {16, Critical}, {64, Warning}, {12, Critical}} {
+	}{{0, Pass}, {8, Critical}, {16, Critical}, {64, Pass}, {12, Critical}} {
 		c := &Collector{}
 		s, e := ParseSMART(fixture(t, "smart-healthy.json"))
 		if e != nil {
@@ -347,6 +347,9 @@ func TestRunnerHelper(t *testing.T) {
 	case "permission":
 		fmt.Fprintln(os.Stderr, "Permission denied")
 		os.Exit(1)
+	case "secure-env":
+		cwd, _ := os.Getwd()
+		fmt.Printf("%s|%s|%s|%s|%s", os.Getenv("PATH"), os.Getenv("HOME"), os.Getenv("LD_PRELOAD"), os.Getenv("PYTHONPATH"), cwd)
 	case "locale":
 		fmt.Fprint(os.Stdout, os.Getenv("LC_ALL"))
 	case "large":

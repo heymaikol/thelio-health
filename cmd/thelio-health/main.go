@@ -16,20 +16,22 @@ import (
 var version = "0.1.0-dev"
 
 func run(ctx context.Context, args []string, out, errout io.Writer) int {
-	if len(args) > 0 && args[0] == "check" {
+	storage := len(args) > 0 && args[0] == "storage"
+	if len(args) > 0 && (args[0] == "check" || storage) {
 		args = args[1:]
 	}
 	fs := flag.NewFlagSet("thelio-health", flag.ContinueOnError)
 	fs.SetOutput(errout)
 	js := fs.Bool("json", false, "emit schema-versioned JSON")
 	redact := fs.Bool("redact", false, "omit all collected evidence for safer sharing")
+	privileged := fs.Bool("privileged", false, "storage only: require an explicit root launch; never invokes sudo")
 	quick := fs.Bool("quick", false, "skip SMART and historical journal queries")
 	full := fs.Bool("full", false, "also inspect previous boot, cached firmware and reboot hints")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors")
 	timeout := fs.Duration("timeout", 5*time.Second, "timeout per external command (maximum 1m)")
 	ver := fs.Bool("version", false, "print version")
 	fs.Usage = func() {
-		fmt.Fprintln(errout, "Usage: thelio-health [check] [options]\nRead-only local Linux health diagnostics.")
+		fmt.Fprintln(errout, "Usage: thelio-health [check|storage] [options]\nRead-only local Linux health diagnostics.")
 		fs.PrintDefaults()
 	}
 	if e := fs.Parse(args); e != nil {
@@ -38,8 +40,8 @@ func run(ctx context.Context, args []string, out, errout io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || (*quick && *full) || *timeout <= 0 || *timeout > time.Minute {
-		fmt.Fprintln(errout, "Invalid arguments: choose one mode, no positional arguments, timeout in (0, 1m].")
+	if fs.NArg() != 0 || (*quick && *full) || (storage && (*quick || *full)) || (*privileged && !storage) || *timeout <= 0 || *timeout > time.Minute {
+		fmt.Fprintln(errout, "Invalid arguments: choose one mode; --privileged requires storage; storage excludes --quick/--full; no positional arguments; timeout in (0, 1m].")
 		return 2
 	}
 	if *ver {
@@ -48,7 +50,11 @@ func run(ctx context.Context, args []string, out, errout io.Writer) int {
 		}
 		return 0
 	}
-	c := health.Collector{Options: health.Options{Quick: *quick, Full: *full, Timeout: *timeout}}
+	if os.Geteuid() == 0 && !(storage && *privileged) {
+		fmt.Fprintln(errout, "Run ordinary checks as your normal user. Root execution is restricted to: thelio-health storage --privileged")
+		return 2
+	}
+	c := health.Collector{Options: health.Options{Quick: *quick, Full: *full, StorageOnly: storage, Privileged: *privileged, Timeout: *timeout}}
 	r := c.Collect(ctx, version)
 	if *redact {
 		r.Redact()

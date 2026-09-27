@@ -104,7 +104,7 @@ partial evidence, parser assumptions and subprocess cleanup failures, plus fixes
 Hardware identity remains outside policy: no ABRT-specific suppression, no
 universal GPU temperature threshold, and no NVIDIA requirement.
 
-The command runner still uses installed programs from PATH, so its trust boundary
+The ordinary command runner uses installed programs from PATH, so its trust boundary
 is the local execution environment; it is not a sandbox for malicious utilities.
 The internal package remains intentionally small. Some collection and policy
 remain co-located in domain methods; this is design debt, not a reason for an
@@ -138,3 +138,47 @@ in that sequence does not establish a watchdog reset. Boot history, missing fina
 messages and generic prior warnings are not reliable failed-boot verdicts. No new
 boot-health heuristic or DIMM inventory was added. General journal completeness
 cannot be established from a bounded unprivileged query.
+
+
+## Explicit privileged storage scope
+
+`storage --privileged` is deliberately a separate report, not a switch expanding
+all collectors' privileges. It reuses drive discovery, JSON adapters, policy and
+rendering. Root ordinary checks are rejected. The small privileged runner accepts
+only fixed discovery/SMART argv, validates system executable ownership and device
+nodes, and uses a minimal child environment. No daemon/helper/IPC, privilege drop,
+setuid installation or credential handling is introduced. The user explicitly
+trusts and launches the whole storage-only process as root. Root-controlled system
+paths are the trust boundary; preventing a hostile root race is out of scope.
+
+A `StorageOnly` branch is the only collection routing change: mount checks and all
+other domain collectors are bypassed. The general runner's timeout, process-group
+termination and output bounds are reused. CLI has no arbitrary root paths or output
+files. Redaction continues to remove all evidence; static condition summaries keep
+fault categories useful without retaining identifiers or raw SMART fragments.
+
+Physical disks already appear in nodeps lsblk output despite LVM/encryption above
+them. Query known whole sd/hd/NVMe names, omit logical layers and deduplicate NVMe
+controllers. Explicit `-d nvme,0xffffffff` matters: smartctl 7.5 can otherwise select
+namespace-specific health. No nvme-cli fallback is needed for the host's smartctl 7.5.
+Unsupported topology stays a documented coverage limitation.
+
+References: [smartctl upstream manual](https://github.com/smartmontools/smartmontools/blob/main/src/smartctl.8.in)
+for JSON, standby, namespace selection and exit bitmask;
+[libnvme SMART definitions](https://github.com/linux-nvme/libnvme/blob/master/src/nvme/types.h)
+for warning bits, endurance and lifetime counters. Historical bitmask records and
+reallocated counts are INFO rather than unaged warnings. Incomplete successful
+fields cannot erase UNKNOWN coverage. Current warning bits and corroborated
+failure evidence remain actionable; no universal temperature/wear formulas added.
+
+
+Host validation: ordinary default/full/JSON/redacted modes retained their existing
+WARNING from the failed ABRT service and UNKNOWN SMART access. The discovered
+physical devices are a WD Blue SA510 SATA SSD and Samsung 990 EVO NVMe SSD; encrypted
+volumes above both did not interfere with discovery. An explicit completed-feature
+attempt using `sudo -n -- ./bin/thelio-health storage --privileged --json` stopped
+with `sudo: a password is required`. No privileged storage evidence was obtained;
+real-drive healthy/failing conclusions remain unverified. Fixtures validate both
+protocol policies and secure subprocess behavior. Run the documented command from
+an authorized terminal to complete hardware validation; do not infer health from
+these fixture results.

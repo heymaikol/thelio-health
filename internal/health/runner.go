@@ -39,17 +39,26 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 func Execute(ctx context.Context, name string, args ...string) Result {
+	return execute(ctx, false, name, args...)
+}
+
+func execute(ctx context.Context, secure bool, name string, args ...string) Result {
 	cmd := exec.CommandContext(ctx, name, args...)
 	// Kill the process group on timeout, including helpers inheriting output pipes.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 250 * time.Millisecond
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "LC_") && !strings.HasPrefix(v, "LANG=") {
-			cmd.Env = append(cmd.Env, v)
+	if secure {
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin", "HOME=/", "LC_ALL=C", "LANG=C"}
+	} else {
+		for _, v := range os.Environ() {
+			if !strings.HasPrefix(v, "LC_") && !strings.HasPrefix(v, "LANG=") {
+				cmd.Env = append(cmd.Env, v)
+			}
 		}
+		cmd.Env = append(cmd.Env, "LC_ALL=C", "LANG=C", "SYSTEMD_PAGER=cat", "SYSTEMD_COLORS=0")
 	}
-	cmd.Env = append(cmd.Env, "LC_ALL=C", "LANG=C", "SYSTEMD_PAGER=cat", "SYSTEMD_COLORS=0")
 	var out, errout cappedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errout

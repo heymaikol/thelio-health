@@ -15,7 +15,7 @@ func TestCLI(t *testing.T) {
 		args     []string
 		code     int
 		contains string
-	}{{[]string{"--help"}, 0, "Usage:"}, {[]string{"--version"}, 0, "0.1.0"}, {[]string{"check", "--quick", "--full"}, 2, "Invalid arguments"}, {[]string{"--timeout=0s"}, 2, "Invalid arguments"}, {[]string{"repair"}, 2, "Invalid arguments"}, {[]string{"--unknown"}, 2, "flag provided"}} {
+	}{{[]string{"--help"}, 0, "Usage:"}, {[]string{"--version"}, 0, "0.1.0"}, {[]string{"check", "--quick", "--full"}, 2, "Invalid arguments"}, {[]string{"--timeout=0s"}, 2, "Invalid arguments"}, {[]string{"repair"}, 2, "Invalid arguments"}, {[]string{"--unknown"}, 2, "flag provided"}, {[]string{"check", "--privileged"}, 2, "Invalid arguments"}, {[]string{"storage", "--full"}, 2, "Invalid arguments"}, {[]string{"storage", "--quick"}, 2, "Invalid arguments"}} {
 		var out, err bytes.Buffer
 		if code := run(context.Background(), v.args, &out, &err); code != v.code {
 			t.Fatal(v.args, code)

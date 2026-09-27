@@ -5,7 +5,7 @@ attention, what looks normal, and what could not be checked**. Built first for a
 System76 Thelio on Fedora, without requiring System76 or NVIDIA hardware.
 
 Version 0.1 is an initial usable CLI, not a hardware certification tool. No
-health score, telemetry, automatic repairs, package installation, or `sudo`.
+health score, telemetry, automatic repairs, package installation, or internally invoked `sudo`.
 
 ## Build and run
 
@@ -42,6 +42,7 @@ output. Unsupported versions and inaccessible interfaces become UNKNOWN.
 | --- | --- |
 | Default / `check` | Current metrics, SMART, GPU, sensors, systemd, current-boot kernel and crash evidence from the last 24 hours |
 | `--quick` | Current metrics and systemd; skips SMART and historical journal queries |
+| `storage` | Physical-drive health only; optional `--privileged` requires an explicit root launch |
 | `--full` | Default checks plus the previous boot's kernel sample, cached fwupd update metadata, and DNF5 reboot hint |
 
 `--timeout=5s` sets each external command's deadline (maximum 1 minute).
@@ -98,7 +99,7 @@ Resource policies are explicit heuristics: space/inodes warn at ≤10% remaining
 critical only when none remain. A low percentage on a large drive does not
 by itself establish critical exhaustion. Memory warns for <10% available plus ≥1% full PSI over 60 seconds,
 or ≥10% full PSI independently; <2% available plus ≥10% full PSI is critical.
-NVMe critical-warning flags and failing SMART/prefail status are critical;
+Failing SMART/prefail status and NVMe reliability/read-only/backup/persistent-memory warning bits are critical; NVMe spare/temperature warning bits warrant WARNING;
 lifetime media errors, recognized ATA pending/uncorrectable sector attributes,
 and consumed endurance warrant review. Vendor-specific ATA IDs alone are not interpreted.
 Historical SMART errors are not automatically current failures. Recent journal
@@ -143,10 +144,10 @@ update commands, or power profile changes are run.
 Run as your ordinary user first. `/proc` and hwmon commonly work without root.
 SMART often does not. Journal access depends on distribution policy, groups,
 retention and namespace. Systemd/fwupd D-Bus access may be blocked in sandboxes.
-An administrator can explicitly run the binary with existing additional
-privileges; the program never escalates itself or changes access controls.
+Root execution is accepted only for `storage --privileged`, described below.
+The program never escalates itself or changes access controls.
 
-`smartctl -n standby` avoids waking supported sleeping ATA disks for diagnostics;
+`smartctl -n standby,2` avoids waking supported sleeping ATA disks for diagnostics;
 unsupported devices/controllers may still spin up. All device commands request
 information, never repairs or self-tests.
 
@@ -155,6 +156,73 @@ prompts. It never requests refresh, downloads or uploads. Missing cache is
 UNKNOWN, not a reason to go online. Installed utilities/daemons may maintain
 their own operational logs; thelio-health does not change system configuration.
 A kernel task blocked in uninterruptible I/O may outlive a userspace timeout.
+
+## Optional privileged storage diagnostics
+
+Start with ordinary checks. Permission denied, unavailable tools, sleeping drives,
+unsupported devices and incomplete responses remain UNKNOWN. Filesystem availability
+is independent of physical-drive health.
+
+```sh
+./bin/thelio-health storage
+# Only after reviewing and trusting this binary:
+sudo ./bin/thelio-health storage --privileged
+sudo ./bin/thelio-health storage --privileged --json --redact
+```
+
+The program never invokes sudo or prompts for a password. Without effective UID 0,
+`storage --privileged` returns an UNKNOWN report (exit 3) with rerun instructions;
+JSON stays valid JSON. `--full` never elevates. `check --privileged` is rejected;
+`storage` does not accept `--quick` or `--full`. Root launches of ordinary checks
+are rejected so other collectors are not accidentally given broader access.
+
+This is one root process, **not privilege separation**. Its scope is restricted to
+physical-drive discovery and read-only SMART/NVMe queries. The only subprocesses are:
+
+```text
+/usr/bin/lsblk --json --nodeps --output NAME,TYPE
+/usr/sbin/smartctl -n standby,2 -H -A -j -- /dev/sdX
+/usr/sbin/smartctl -n standby,2 -H -A -j -d nvme,0xffffffff -- /dev/nvmeXnY
+```
+
+`hdX` is also supported. Commands use explicit argv, deadlines and bounded output.
+The privileged runner rejects other commands/arguments, ignores PATH and inherited
+child environment settings, runs children from `/`, and requires root-owned
+executables and directories without group/other write access. Device nodes must
+be non-symlink whole block devices matching sysfs major/minor numbers. There is no
+user-supplied device/file path, report-file option, temporary file, credential store,
+self-test, SMART enable command, repair, or permission change. Shell redirection is
+performed by your shell; avoid wrapping output redirection in a root shell.
+
+You must trust the binary you launch, installed smartmontools/lsblk, their system
+configuration/libraries, and the root administrator. These checks are not a sandbox
+against malicious root or compromised firmware. A diagnostic read can still wake
+some controllers; `-n` only avoids this where supported. System audit facilities
+may record the explicit sudo launch. No telemetry or network access is requested.
+
+Discovery includes whole SATA/SAS/USB disks and NVMe namespaces independently of
+mounts, including parents of encrypted/LVM volumes and unmounted/removable disks.
+Partitions, device-mapper layers, loop and zram are not queried. Other disk interfaces
+are UNKNOWN. One broadcast health query per NVMe controller avoids duplicate
+namespace reports. Hardware RAID, multipath, NVMe fabrics and unusual bridges are
+not fully mapped; a virtual SCSI disk may simply report unsupported SMART.
+
+smartctl JSON is the canonical source for both ATA/SCSI and NVMe. nvme-cli is not
+invoked as a fallback: it normally has the same permission requirement, and a second
+source adds duplicate evidence and parsing work. Missing smartctl remains UNKNOWN.
+
+Policy: an available overall status or NVMe warning byte can support PASS for that
+observation. Command/parse failures prevent a healthy verdict while preserving
+independent failure evidence. SMART exit bits are a bitmask, not a boolean failure.
+Bits 3/4 indicate failure/prefail; bits 0–2 indicate unavailable/partial coverage;
+bits 5–7 are historical INFO. NVMe spare below the drive threshold, endurance used
+at least 100%, lifetime media integrity errors, and recognized ATA pending or
+uncorrectable attributes warrant WARNING. Lifetime media errors merit investigation
+but do not prove a new error occurred today. Reallocated sectors, unsafe shutdowns,
+error-log entry counts, power cycles/hours and busy time are historical INFO;
+nonzero counters alone are not current failures. No generic ATA SSD wear formula or
+universal drive temperature limit is used. Firmware's NVMe temperature warning is
+interpreted; the numeric temperature is context. A PASS cannot predict future failure.
 
 ## JSON and privacy
 

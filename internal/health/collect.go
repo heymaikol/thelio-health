@@ -11,8 +11,8 @@ import (
 )
 
 type Options struct {
-	Quick, Full bool
-	Timeout     time.Duration
+	Quick, Full, StorageOnly, Privileged bool
+	Timeout                              time.Duration
 }
 type Collector struct {
 	Root    string
@@ -83,6 +83,9 @@ func (c *Collector) Collect(ctx context.Context, version string) Report {
 	c.ctx = ctx
 	if c.Run == nil {
 		c.Run = Execute
+		if c.Options.Privileged {
+			c.Run = ExecuteStorage
+		}
 	}
 	if c.Options.Timeout <= 0 {
 		c.Options.Timeout = 5 * time.Second
@@ -95,6 +98,20 @@ func (c *Collector) Collect(ctx context.Context, version string) Report {
 		mode = "full"
 	}
 	c.report = Report{SchemaVersion: 1, Version: version, GeneratedAt: time.Now().UTC(), Mode: mode, Findings: []Finding{}}
+	if c.Options.StorageOnly {
+		c.report.Mode = "storage"
+		if c.Options.Privileged {
+			c.report.Mode = "storage-privileged"
+		}
+		if c.Options.Privileged && os.Geteuid() != 0 {
+			c.unknown("storage.privilege", "Storage", "effective UID", "Explicit privileged storage mode requires root; no commands were run. After reviewing the binary, run: sudo ./bin/thelio-health storage --privileged (append --json or --redact as needed). The program never invokes sudo.")
+			c.report.Findings[len(c.report.Findings)-1].Next = "After reviewing the binary, run: sudo ./bin/thelio-health storage --privileged; append --json and --redact as needed."
+		} else {
+			c.driveHealth()
+		}
+		c.report.Finish()
+		return c.report
+	}
 	c.cpu()
 	c.memory()
 	c.storage()
