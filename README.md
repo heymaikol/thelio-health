@@ -9,7 +9,8 @@ health score, telemetry, automatic repairs, package installation, or internally 
 
 ## Build and run
 
-Linux and Go 1.23 or newer. The Go standard library is the only build dependency.
+Linux and Go 1.23 or newer. Go modules fetch the pinned terminal UI dependencies
+on the first build; the application itself remains offline.
 
 ```sh
 go build -o bin/thelio-health ./cmd/thelio-health
@@ -60,6 +61,58 @@ thelio-health 0.1.0-dev  •  WARNING  •  coverage: partial  •  standard
 ```
 
 An unavailable tool is never converted into a drive or GPU failure.
+
+## Interactive dashboard
+
+Run `thelio-health` in a terminal for a navigable snapshot. The top shows the
+engine's overall severity, coverage, problem/unavailable counts, and (when space
+permits) the platform and snapshot time. WARNING and CRITICAL findings come first,
+with observed evidence directly beneath them. An UNKNOWN entry opens unavailable
+checks; category entries show counts of the original severity labels. Enter a
+category to browse its findings, or a finding to read its evidence, source,
+reasoning and next action. History stays INFO wherever the engine says INFO.
+
+| Keys | Action |
+| --- | --- |
+| Up/Down or `j`/`k` | Move through entries; scroll finding details/help |
+| Enter | Inspect the selected finding or category |
+| Esc or `q` | Back; quit from the overview |
+| Ctrl-C | Cancel collection and quit from anywhere |
+| `r` | Collect a new snapshot, keeping the previous snapshot visible |
+| `?` | Toggle help |
+
+Collection is sequential, with a visible collecting state. Refresh is manual;
+there is no polling, automatic SMART loop, trend storage, or background process.
+Repeated refresh presses during collection are ignored. Selection is retained by
+category/check ID when that entry remains present. IDs containing device indices
+are not persistent hardware identities. Quick/full selection, timeouts, and
+redaction persist across refreshes.
+
+Interactive selection rules:
+
+- Default command (including `--quick`, `--full`, `--redact`, or `--no-color`)
+  opens the dashboard only when **both stdin and stdout are TTYs** and `TERM` is
+  neither empty nor `dumb`.
+- Explicit `check` and `storage` commands always produce deterministic reports.
+- `--json` always produces JSON only, including in a terminal. `--json --redact`
+  retains its existing privacy behavior.
+- Redirecting/piping either stdin or stdout gives normal text output. For example,
+  `thelio-health | cat` never waits for dashboard input.
+- Normal quit returns the last completed report's existing exit code; quitting
+  before the first snapshot returns 0. Ctrl-C returns 130. Terminal setup errors
+  return 2 with advice to use `thelio-health check`.
+
+Narrow screens use the same vertical list, reduce identity details, and wrap
+finding details. List previews may be clipped; Enter reveals the full text.
+There are no Unicode borders or color-only severity meanings. `NO_COLOR` (when
+set) and `--no-color` disable colors; selection remains marked with reverse video.
+For screen readers, basic terminals, or a linear scrollback report, use
+`thelio-health check --no-color`.
+
+The dashboard remains unprivileged and never invokes sudo. SMART permission
+failures remain UNKNOWN. Privileged storage is a separate explicit operation:
+`sudo ./bin/thelio-health storage --privileged`. The dashboard does not import
+that report or remember a previous privileged run.
 
 ## Health interpretation
 
@@ -293,8 +346,8 @@ Review even a redacted report before publication. Nothing is uploaded.
   as the normal user. GPU/systemd checks worked on the host; SMART device access
   remained permission-denied and ECC/PSU telemetry was not exposed.
 
-A TUI can follow if repeated interactive inspection warrants it. The current
-report is also suitable for a future renderer without changing collection.
+The terminal dashboard consumes the same report as text and JSON, without
+changing collection or health policy.
 See [design and interface research](docs/design.md) for the choices behind v1.
 
 ## Development

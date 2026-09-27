@@ -9,14 +9,18 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"thelio-health/internal/dashboard"
 	"thelio-health/internal/health"
 	"time"
+
+	"golang.org/x/term"
 )
 
 var version = "0.1.0-dev"
 
 func run(ctx context.Context, args []string, out, errout io.Writer) int {
 	storage := len(args) > 0 && args[0] == "storage"
+	explicit := len(args) > 0 && (args[0] == "check" || storage)
 	if len(args) > 0 && (args[0] == "check" || storage) {
 		args = args[1:]
 	}
@@ -55,11 +59,41 @@ func run(ctx context.Context, args []string, out, errout io.Writer) int {
 		return 2
 	}
 	c := health.Collector{Options: health.Options{Quick: *quick, Full: *full, StorageOnly: storage, Privileged: *privileged, Timeout: *timeout}}
+	if dashboardMode(explicit, *js, os.Stdin, out) {
+		_, envNoColor := os.LookupEnv("NO_COLOR")
+		r, err := dashboard.Run(ctx, func(ctx context.Context) health.Report {
+			// One new collector per snapshot; collectors still run sequentially.
+			collector := health.Collector{Options: c.Options}
+			r := collector.Collect(ctx, version)
+			if *redact {
+				r.Redact()
+			}
+			return r
+		}, *noColor || envNoColor)
+		if ctx.Err() != nil || err == context.Canceled {
+			return 130
+		}
+		if err != nil {
+			fmt.Fprintln(errout, "Could not open dashboard:", err, "\nUse thelio-health check for a plain report.")
+			return 2
+		}
+		return reportExit(r)
+	}
 	r := c.Collect(ctx, version)
 	if *redact {
 		r.Redact()
 	}
 	return outputReport(ctx, r, out, errout, *js, *noColor)
+}
+
+func dashboardMode(explicit, json bool, in *os.File, out io.Writer) bool {
+	f, ok := out.(*os.File)
+	return dashboardEnabled(explicit, json, term.IsTerminal(int(in.Fd())),
+		ok && f == os.Stdout && term.IsTerminal(int(f.Fd())), os.Getenv("TERM"))
+}
+
+func dashboardEnabled(explicit, json, inputTTY, outputTTY bool, terminal string) bool {
+	return !explicit && !json && inputTTY && outputTTY && terminal != "" && terminal != "dumb"
 }
 
 func outputReport(ctx context.Context, r health.Report, out, errout io.Writer, js, noColor bool) int {
@@ -85,6 +119,10 @@ func outputReport(ctx context.Context, r health.Report, out, errout io.Writer, j
 	if ctx.Err() != nil {
 		return 130
 	}
+	return reportExit(r)
+}
+
+func reportExit(r health.Report) int {
 	if r.Overall == health.Warning || r.Overall == health.Critical {
 		return 1
 	}

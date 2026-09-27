@@ -247,3 +247,90 @@ report or live redaction result was obtained in this session. The supplied host
 report remains the latest live evidence; fixture replay remains PASS with SATA
 CRC/power-loss/error-log INFO and visible NVMe sensor temperatures. A terminal
 rerun of the rebuilt binary is still required for post-change hardware validation.
+
+
+## Interactive dashboard (post-storage validation)
+
+The UI is confined to `internal/dashboard`; `internal/health` has no terminal UI
+imports or policy changes. The command selects a renderer after argument/root
+validation. Default mode requires terminal stdin and stdout and a usable TERM;
+explicit commands and JSON always retain their existing renderer. The UI receives
+completed reports through a collection function; a fresh collector runs sequentially
+in one worker, and widget mutations run on tview's event loop. Refresh does not
+change modes or acquire privileges. UNKNOWN remains missing/partial evidence;
+category summaries are counts, not independently calculated health verdicts.
+The engine has no structured per-finding age field, so the UI retains temporal
+wording from evidence/summary rather than guessing age from IDs or severity.
+
+### Terminal technology decision
+
+| Option | Fit and tradeoff |
+| --- | --- |
+| Bubble Tea / Lip Gloss | A strong message/model testing approach and flexible styling. The reviewed Bubble Tea v1.3.10 requires Go 1.24 and brings a larger module tree; the newer v2 API is another integration choice. We do not need its animation/styling ecosystem for this snapshot browser. |
+| tview v0.42.0 / tcell v2.8.1 | Chosen: existing keyboard lists, wrapped scrolling text, terminal capability handling, resize events and simulation screens cover the interaction. Compatible with the project's Go 1.23 baseline; nine external modules total. Callbacks require event-loop discipline, which the UI encapsulates. |
+| Small in-house ANSI renderer | Fewer modules initially, but would own raw input, restoration, escape decoding, resize, Unicode cell widths and scrolling. Too much terminal framework maintenance for this task. |
+
+Upstream sources inspected: [tview](https://github.com/rivo/tview),
+[tview's pinned module](https://github.com/rivo/tview/blob/v0.42.0/go.mod),
+[Bubble Tea's reviewed module](https://github.com/charmbracelet/bubbletea/blob/v1.3.10/go.mod),
+and [Lip Gloss's reviewed module](https://github.com/charmbracelet/lipgloss/blob/v1.1.0/go.mod).
+These are pinned-version comparisons, not claims about all future releases.
+Both libraries provide established terminal support; neither makes a full-screen
+UI universally screen-reader friendly. Explicit `check --no-color` remains the
+accessible linear alternative. Our layout uses no boxes or decorative Unicode,
+preserves severity text, and uses default terminal colors in monochrome mode.
+
+There is no ticker, animation loop, hardware polling, or redraw timer in our UI.
+tview blocks on events/updates while idle. Collection displays a loading label;
+previous results stay navigable until the new report arrives. Quit cancels the
+collection context and lets the worker complete before normal terminal shutdown.
+No progress percentage or collector concurrency was added.
+
+### Dependency/license audit
+
+All pinned module LICENSE files were inspected locally. Direct imports are tview,
+tcell and x/term; the remaining six modules are transitive. No Bubbles, Lip Gloss,
+logging library, configuration framework or testing framework was added.
+
+| Module | Version | License |
+| --- | --- | --- |
+| github.com/rivo/tview | v0.42.0 | MIT |
+| github.com/gdamore/tcell/v2 | v2.8.1 | Apache-2.0 |
+| golang.org/x/term | v0.28.0 | BSD-3-Clause |
+| github.com/gdamore/encoding | v1.0.1 | Apache-2.0 |
+| github.com/lucasb-eyer/go-colorful | v1.2.0 | MIT |
+| github.com/mattn/go-runewidth | v0.0.16 | MIT |
+| github.com/rivo/uniseg | v0.4.7 | MIT |
+| golang.org/x/sys | v0.29.0 | BSD-3-Clause |
+| golang.org/x/text | v0.21.0 | BSD-3-Clause |
+
+`go mod tidy` records the direct/indirect split; `go.sum` contains nine module
+content checksums plus module-graph metadata checksums (including older versions
+required by upstream modules). Those metadata entries do not add compiled packages. Binary redistributors must retain the applicable
+upstream license/notices. Dependencies affect rendering only; no optional
+system utility becomes a mandatory diagnostic dependency.
+
+### Dashboard validation
+
+Targeted model and simulated-screen tests cover ordering, healthy/critical states,
+UNKNOWN, historical INFO, empty categories, long evidence/service names, escaping,
+redaction, selection/help/refresh behavior, canceled collection, and terminal sizes
+24x12, 40x18, 80x24 and 120x30. Routing tests cover terminal flags, explicit commands,
+JSON and piped streams. Collection failures are tested as the engine's UNKNOWN
+findings rather than inventing a separate UI error severity.
+
+Formatting, vet, all tests, race tests, module tidy, diff checks and the production
+build passed using writable Go caches under `/tmp`. Live unprivileged Thelio checks
+confirmed `check`, `check --full`, JSON, redacted JSON, storage and piped default
+output. JSON and explicit checks were also exercised with terminal stdin/stdout,
+and returned without keyboard input or dashboard escape sequences.
+
+The actual dashboard was exercised in a terminal with keyboard inspection,
+unavailable/category navigation, refresh, quitting and live resizing between
+100x30, 40x18, 24x12 and 80x24. The final narrow layout retains the failed service
+name beneath the WARNING label. The host snapshot had 50 findings: 0 CRITICAL,
+1 WARNING (`abrt-oops.service`), 5 UNKNOWN; systemd degraded was INFO, NVIDIA and
+memory pressure passed, and the visible sample contained no OOM evidence.
+Unprivileged SMART stayed UNKNOWN. No privileged diagnostic or sudo command was
+executed. An idle three-second sample observed zero additional process CPU ticks;
+this is a smoke check, not a performance guarantee.

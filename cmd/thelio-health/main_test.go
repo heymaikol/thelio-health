@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"thelio-health/internal/health"
@@ -59,5 +60,54 @@ func TestReportOutputAndExitCodes(t *testing.T) {
 	}
 	if run(context.Background(), []string{"--version"}, brokenWriter{}, &errors) != 2 {
 		t.Fatal("version write failure swallowed")
+	}
+}
+
+func TestDashboardRouting(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	for _, v := range []struct{ explicit, json bool }{{true, false}, {false, true}, {true, true}, {false, false}} {
+		var out bytes.Buffer
+		if dashboardMode(v.explicit, v.json, os.Stdin, &out) {
+			t.Fatal("writer must never launch dashboard", v)
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dashboardMode(v.explicit, v.json, r, os.Stdout) {
+			t.Fatal("piped stdin must not launch dashboard", v)
+		}
+		if dashboardMode(v.explicit, v.json, os.Stdin, w) {
+			t.Fatal("piped stdout must not launch dashboard", v)
+		}
+		r.Close()
+		w.Close()
+	}
+	for _, term := range []string{"", "dumb"} {
+		t.Setenv("TERM", term)
+		if dashboardMode(false, false, os.Stdin, os.Stdout) {
+			t.Fatal("basic terminal launched dashboard")
+		}
+	}
+}
+
+func TestInteractiveModeMatrix(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		for _, json := range []bool{false, true} {
+			for _, inTTY := range []bool{false, true} {
+				for _, outTTY := range []bool{false, true} {
+					got := dashboardEnabled(explicit, json, inTTY, outTTY, "xterm-256color")
+					want := !explicit && !json && inTTY && outTTY
+					if got != want {
+						t.Fatalf("explicit=%t json=%t inputTTY=%t outputTTY=%t: %t", explicit, json, inTTY, outTTY, got)
+					}
+				}
+			}
+		}
+	}
+	for _, terminal := range []string{"", "dumb"} {
+		if dashboardEnabled(false, false, true, true, terminal) {
+			t.Fatal("basic terminal entered TUI")
+		}
 	}
 }
