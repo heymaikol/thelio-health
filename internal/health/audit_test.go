@@ -250,7 +250,7 @@ func TestAuditCoredumpStructuredID(t *testing.T) {
 	c := machine(t)
 	old := c.Run
 	c.Run = func(ctx context.Context, n string, a ...string) Result {
-		if n == "journalctl" && strings.Contains(strings.Join(a, " "), "MESSAGE_ID=") {
+		if n == "journalctl" && strings.Contains(strings.Join(a, " "), "MESSAGE_ID="+coredumpMessageID) {
 			b, _ := json.Marshal(JournalEntry{Message: "Localized crash text without an English trigger", MessageID: coredumpMessageID})
 			return Result{Stdout: b}
 		}

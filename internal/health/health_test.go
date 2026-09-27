@@ -73,7 +73,7 @@ func machine(t *testing.T) *Collector {
 			}
 			return Result{Stdout: []byte("[]")}
 		case "journalctl":
-			if strings.Contains(strings.Join(args, " "), "MESSAGE_ID=") {
+			if strings.Contains(strings.Join(args, " "), "MESSAGE_ID="+coredumpMessageID) {
 				return Result{}
 			}
 			return Result{Stdout: []byte(`{"MESSAGE":"Linux version fixture","PRIORITY":"6"}`)}
@@ -138,7 +138,7 @@ func TestHardwareFailures(t *testing.T) {
 		return old(ctx, n, a...)
 	}
 	r := c.Collect(context.Background(), "test")
-	for id, want := range map[string]Severity{"thermals.temperature.0": Critical, "storage.smart.0": Critical, "os.journal.oom": Warning, "os.journal.xid": Warning, "os.journal.io": Warning, "os.units.0": Warning} {
+	for id, want := range map[string]Severity{"thermals.temperature.0": Critical, "storage.smart.0": Critical, "os.journal.oom": Info, "os.journal.xid": Warning, "os.journal.io": Warning, "os.units.0": Warning} {
 		if got := get(t, r, id).Severity; got != want {
 			t.Errorf("%s=%s want %s", id, got, want)
 		}

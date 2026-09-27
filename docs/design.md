@@ -110,3 +110,31 @@ The internal package remains intentionally small. Some collection and policy
 remain co-located in domain methods; this is design debt, not a reason for an
 unrelated framework rewrite. Tests now exercise collector-level consequences as
 well as standalone parsers.
+
+
+## OOM coverage follow-up
+
+Selected structured OOM evidence over speculative failed-boot inference. The host
+runs systemd 259 with active systemd-oomd, and the installed systemd message catalog
+provides `d989611b15e44c9dbf31e3c81256e4ed` (oomd kill) and
+`fe6faa94e7774663a0da52717891d8ef` (kernel OOM observed by the manager).
+See the [upstream catalog](https://github.com/systemd/systemd/blob/v259/catalog/systemd.catalog.in)
+and [systemd-oomd documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd-oomd.service.html).
+
+The existing journal adapter now queries kernel transport OR these structured IDs
+from systemd, with the existing timeout/output/record limits. A small OOM policy
+function aggregates both sources and interprets timestamps; renderers are unchanged.
+A single sample avoids duplicate kernel/manager OOM alerts. It deliberately does not
+claim to correlate individual incidents. Invalid or future dates cannot raise an
+OOM warning. Prior-boot OOM is always historical INFO; current-boot events only warn
+with a confirmed age of at most 24 hours. Ordinary non-OOM journal policies remain
+unchanged. Truncated samples no longer emit a no-events PASS alongside their UNKNOWN.
+
+Host investigation found no EDAC controllers and root-readable-only raw DMI tables:
+ECC remains unavailable, not absent. SMART still requires device permissions.
+The previous journal ends with shutdown, filesystem sync and journal-stop messages;
+these prove shutdown began, not that it completed. The watchdog-not-stopped message
+in that sequence does not establish a watchdog reset. Boot history, missing final
+messages and generic prior warnings are not reliable failed-boot verdicts. No new
+boot-health heuristic or DIMM inventory was added. General journal completeness
+cannot be established from a bounded unprivileged query.

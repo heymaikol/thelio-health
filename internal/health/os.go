@@ -46,6 +46,7 @@ type JournalEntry struct {
 	Priority  string `json:"PRIORITY"`
 	Timestamp string `json:"__REALTIME_TIMESTAMP"`
 	MessageID string `json:"MESSAGE_ID"`
+	Comm      string `json:"_COMM"`
 }
 
 // Return usable records even when an independent record is malformed. Callers
@@ -64,12 +65,13 @@ func ParseJournal(b []byte) ([]JournalEntry, error) {
 			Priority  string          `json:"PRIORITY"`
 			Timestamp string          `json:"__REALTIME_TIMESTAMP"`
 			MessageID string          `json:"MESSAGE_ID"`
+			Comm      string          `json:"_COMM"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &raw) != nil {
 			invalid++
 			continue
 		}
-		e := JournalEntry{Priority: raw.Priority, Timestamp: raw.Timestamp, MessageID: raw.MessageID}
+		e := JournalEntry{Priority: raw.Priority, Timestamp: raw.Timestamp, MessageID: raw.MessageID, Comm: raw.Comm}
 		if len(raw.Message) == 0 || bytes.Equal(raw.Message, []byte("null")) {
 			invalid++
 			continue
@@ -203,10 +205,12 @@ func (c *Collector) journal(boot string, previous bool) {
 	if previous {
 		id += ".previous"
 	}
-	args := []string{"-k", "--boot=" + boot, "--output=json", "--all", "--no-pager", "--lines=2001", "--output-fields=MESSAGE,PRIORITY,__REALTIME_TIMESTAMP"}
+	args := []string{"--boot=" + boot, "--output=json", "--all", "--no-pager", "--lines=2001", "--output-fields=MESSAGE,PRIORITY,__REALTIME_TIMESTAMP,MESSAGE_ID,_COMM"}
 	if !previous {
 		args = append(args, "--since=-24h")
 	}
+	// One sample combines kernel and manager OOM evidence, avoiding duplicate alerts.
+	args = append(args, "_TRANSPORT=kernel", "+", "_COMM=systemd", "MESSAGE_ID="+oomdMessageID, "MESSAGE_ID="+unitOOMMessageID)
 	r := c.command("journalctl", args...)
 	if r.Failure != "" || r.Code != 0 {
 		if len(r.Stdout) == 0 {
@@ -223,13 +227,14 @@ func (c *Collector) journal(boot string, previous bool) {
 		}
 	}
 	if len(entries) == 0 {
-		c.unknown(id, "OS", "journalctl", "No visible kernel entries in requested window; access, retention, or a quiet window cannot be distinguished")
+		c.unknown(id, "OS", "journalctl", "No visible kernel or OOM entries in requested window; access, retention, or a quiet window cannot be distinguished")
 		return
 	}
 	if len(r.Stderr) > 0 {
 		c.unknown(id+".access", "OS", "journalctl", "Journal reported restricted or incomplete access")
 	}
-	if len(entries) >= 2001 {
+	truncated := len(entries) >= 2001
+	if truncated {
 		c.unknown(id+".truncated", "OS", "journalctl", "Journal window exceeded 2000 records; only newest entries evaluated")
 		entries = entries[len(entries)-2000:]
 	}
@@ -241,8 +246,9 @@ func (c *Collector) journal(boot string, previous bool) {
 	other := 0
 	for _, entry := range entries {
 		matched := false
+		structuredOOM := entry.Comm == "systemd" && (entry.MessageID == oomdMessageID || entry.MessageID == unitOOMMessageID)
 		for i, pattern := range patterns {
-			if pattern.MatchString(entry.Message) {
+			if (structuredOOM && journalRules[i].ID == "oom") || (!structuredOOM && pattern.MatchString(entry.Message)) {
 				matches[i] = append(matches[i], entry)
 				matched = true
 				break
@@ -259,6 +265,10 @@ func (c *Collector) journal(boot string, previous bool) {
 		}
 		found = true
 		rule := journalRules[i]
+		if rule.ID == "oom" {
+			c.oomFinding(id+".oom", boot, previous, events)
+			continue
+		}
 		last := events[len(events)-1]
 		sev := rule.Severity
 		eventTime, timeErr := strconv.ParseInt(last.Timestamp, 10, 64)
@@ -269,13 +279,24 @@ func (c *Collector) journal(boot string, previous bool) {
 		if previous && (timeErr != nil || eventTime <= 0 || time.UnixMicro(eventTime).Before(c.report.GeneratedAt.Add(-24*time.Hour)) || time.UnixMicro(eventTime).After(c.report.GeneratedAt)) {
 			sev = Info
 		}
-		c.add(id+"."+rule.ID, rule.Category, sev, rule.Title, fmt.Sprintf("boot %s; %d matching record(s); latest UTC=%s: %s", boot, len(events), stamp, last.Message), "journalctl kernel JSON", rule.Why+" Journal evidence is historical; previous-boot events older than 24 hours or of unknown age are context only.", rule.Next)
+		c.add(id+"."+rule.ID, rule.Category, sev, rule.Title, fmt.Sprintf("boot %s; %d matching record(s); latest UTC=%s: %s", boot, len(events), stamp, last.Message), "journalctl kernel/OOM JSON", rule.Why+" Journal evidence is historical; previous-boot events older than 24 hours or of unknown age are context only.", rule.Next)
 	}
-	if !found && e == nil && r.Failure == "" && r.Code == 0 && len(r.Stderr) == 0 && other == 0 {
-		c.add(id, "OS", Pass, "No recognized health events in visible kernel sample", fmt.Sprintf("boot %s; %d records examined; bounded window, not a complete hardware test", boot, len(entries)), "journalctl kernel JSON", "", "")
+	if !found && e == nil && r.Failure == "" && r.Code == 0 && len(r.Stderr) == 0 && other == 0 && !truncated {
+		c.add(id, "OS", Pass, "No recognized health events in visible kernel/OOM sample", fmt.Sprintf("boot %s; %d records examined; bounded window, not a complete hardware test", boot, len(entries)), "journalctl kernel/OOM JSON", "", "")
+	}
+	if e == nil && r.Failure == "" && r.Code == 0 && len(r.Stderr) == 0 && !truncated {
+		hasOOM := false
+		for i, events := range matches {
+			if journalRules[i].ID == "oom" && len(events) > 0 {
+				hasOOM = true
+			}
+		}
+		if !hasOOM {
+			c.add(id+".oom", "Memory", Info, "No OOM evidence in visible sample", "boot "+boot+"; bounded kernel and systemd OOM sample; absence does not prove complete retention or access", "journalctl kernel/OOM JSON", "", "")
+		}
 	}
 	if other > 0 {
-		c.add(id+".unclassified", "OS", Info, "Other kernel warnings need context", fmt.Sprintf("%d unclassified priority 0–4 entries; inspect journalctl -k -b %s -p warning", other, boot), "journalctl kernel JSON", "Kernel log priority alone is not proof of an unhealthy machine.", "")
+		c.add(id+".unclassified", "OS", Info, "Other kernel warnings need context", fmt.Sprintf("%d unclassified priority 0–4 entries; inspect journalctl -k -b %s -p warning", other, boot), "journalctl kernel/OOM JSON", "Kernel log priority alone is not proof of an unhealthy machine.", "")
 	}
 }
 
@@ -344,4 +365,52 @@ func (c *Collector) reboot() {
 		next = "Save work and schedule a reboot to apply the updated components."
 	}
 	c.add("os.reboot", "OS", sev, "Package update reboot hint", fmt.Sprintf("reboot recommended=%t; cached local package data", *v[0].Required), "dnf5 needs-restarting JSON", why, next)
+}
+
+// Stable systemd catalog IDs, also shipped in /usr/lib/systemd/catalog/systemd.catalog.
+const oomdMessageID = "d989611b15e44c9dbf31e3c81256e4ed"
+const unitOOMMessageID = "fe6faa94e7774663a0da52717891d8ef"
+
+// Aggregate records, not incident counts: kernel and systemd can describe the same kill.
+func (c *Collector) oomFinding(id, boot string, previous bool, events []JournalEntry) {
+	severity := Info
+	title := "Historical OOM evidence (age unconfirmed)"
+	latest := time.Time{}
+	sample := events[len(events)-1].Message
+	kernel, manager, oomd := 0, 0, 0
+	for _, entry := range events {
+		switch {
+		case entry.Comm == "systemd" && entry.MessageID == oomdMessageID:
+			oomd++
+		case entry.Comm == "systemd" && entry.MessageID == unitOOMMessageID:
+			manager++
+		default:
+			kernel++
+		}
+		micros, err := strconv.ParseInt(entry.Timestamp, 10, 64)
+		if err != nil || micros <= 0 {
+			continue
+		}
+		stamp := time.UnixMicro(micros)
+		if stamp.After(c.report.GeneratedAt) {
+			continue
+		}
+		if stamp.After(latest) {
+			latest, sample = stamp, entry.Message
+		}
+	}
+	stamp := "unavailable"
+	if !latest.IsZero() {
+		stamp = latest.UTC().Format(time.RFC3339)
+		title = "Historical OOM evidence"
+		if !previous && !latest.Before(c.report.GeneratedAt.Add(-24*time.Hour)) {
+			severity = Warning
+			title = "Recent OOM event in current boot"
+		}
+	}
+	c.add(id, "Memory", severity, title,
+		fmt.Sprintf("boot %s; kernel records=%d; systemd kernel-OOM records=%d; systemd-oomd records=%d (not incident counts); latest confirmed UTC=%s: %s", boot, kernel, manager, oomd, stamp, sample),
+		"journalctl kernel/OOM JSON",
+		"Work was affected by memory exhaustion or a memory-pressure policy. A cgroup limit can trigger a kill even with free host RAM. This does not establish ongoing pressure or faulty RAM. Previous-boot, older than 24h, and unconfirmed-age events are context only.",
+		"Review the affected workload and cgroup limits at the event time; compare current available memory and PSI before changing configuration.")
 }

@@ -86,7 +86,7 @@ without detected issues; **130** canceled. JSON is written even for exits 1 or 3
 | Area | Interfaces and interpretation |
 | --- | --- |
 | CPU | `/proc/cpuinfo`, load averages, cpufreq policies, thermal throttle counters. Warns when both 5- and 15-minute load exceed 1.5× logical CPUs. Load includes I/O wait; it is not CPU utilization. Historical throttle counts and governors are context. |
-| Memory | `MemAvailable`, RAM and swap totals, memory PSI, EDAC corrected/uncorrected counters, kernel OOM evidence. Ordinary cache and swap use are not failures. |
+| Memory | `MemAvailable`, RAM and swap totals, memory PSI, EDAC corrected/uncorrected counters, kernel and structured systemd OOM evidence. Ordinary cache and swap use are not failures. |
 | Storage | Local mounted filesystem byte/inode availability through `findmnt`; read-only mounts as context; physical disks through `lsblk`; ATA/SCSI/NVMe SMART through `smartctl` JSON. |
 | GPU | PCI capability detection; NVIDIA temperature, utilization, VRAM and thermal/power-brake reasons through `nvidia-smi`; Xid evidence from kernel logs. Non-NVIDIA machines skip NVIDIA queries. |
 | Thermals | hwmon temperatures, device limits and alarms; fan RPM and explicit controller fault/alarm flags. System76 IO fans work through the standard interface. |
@@ -104,7 +104,7 @@ and consumed endurance warrant review. Vendor-specific ATA IDs alone are not int
 Historical SMART errors are not automatically current failures. Recent journal
 errors warrant WARNING, not an unsupported claim of an ongoing failure. Previous-
 boot events older than 24 hours, or with unknown age, are INFO; recent ones retain
-their rule severity. Persisted Btrfs counters are INFO unless separate new-error
+their rule severity, except OOM evidence from previous boots, which is always INFO. Persisted Btrfs counters are INFO unless separate new-error
 evidence exists. Log matches count records, which can repeat the same incident.
 
 One currently failed system unit can legitimately make the overall state WARNING.
@@ -195,9 +195,11 @@ Review even a redacted report before publication. Nothing is uploaded.
 - Kernel matching is deliberately specific. Other warning/error priorities are
   counted as INFO for manual review. Current boot is limited to the last 24 hours
   and newest 2,000 records; previous boot to its newest 2,000. Truncation, empty
-  kernel samples, and access limitations are reported. Binary journal messages are decoded; malformed or ambiguous records add an
+  kernel/OOM samples, and access limitations are reported. Binary journal messages are decoded; malformed or ambiguous records add an
   UNKNOWN coverage finding while other valid records are still evaluated. Older boots and userspace
-  OOM killers are not comprehensively covered. Coredumps use systemd's structured MESSAGE_ID rather than English message text; reporting still depends
+  OOM killers other than systemd-oomd are not covered. Structured OOM coverage depends
+  on systemd emitting its unit OOM catalog IDs; no matching record is not proof that
+  no kill occurred. Coredumps use systemd's structured MESSAGE_ID rather than English message text; reporting still depends
   on journald retention and configuration.
 - Offline firmware metadata cannot establish update freshness. System76 firmware
   management and `system76-power` controls are intentionally not invoked. No
@@ -229,3 +231,25 @@ hardware access is needed for unit tests. See [the audit](docs/audit.md) for ver
 problems, fixes, host evidence, and remaining scope gaps.
 
 MIT licensed. This project is independent of System76, Fedora and NVIDIA.
+
+### OOM evidence and time
+
+The bounded kernel query also selects systemd's unit kernel-OOM and systemd-oomd
+kill MESSAGE_IDs, restricted to `_COMM=systemd`. This works with localized message
+text and covers both system and visible user managers. No extra dependency or
+privilege is required. Kernel and manager records are aggregated into one OOM
+finding per boot sample; their counts are **records, not independent incidents**.
+
+- Current boot, confirmed timestamp within the last 24 hours: WARNING, labeled a
+  recent event. This means work was affected, not that memory is still exhausted.
+- Previous boot (full mode), older events, missing/invalid/future timestamps: INFO.
+- No matching records in a successfully decoded, nonempty, untruncated sample:
+  INFO, explicitly limited to visible evidence. Retention/access may still be incomplete.
+- Empty, unavailable, malformed, restricted or truncated evidence: UNKNOWN coverage;
+  useful records are still evaluated, without a no-event conclusion.
+
+The 24-hour window is an attention policy, not a hardware failure threshold.
+Current pressure remains a separate PSI/MemAvailable check. A retained failed
+service is also a distinct current state, even if its failure began with an OOM.
+Redaction removes OOM messages and timestamps in evidence, preserving severity and
+recent/historical summaries; it does not promise anonymization.
