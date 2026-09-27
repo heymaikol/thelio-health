@@ -111,3 +111,19 @@ func TestInteractiveModeMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionOutput(t *testing.T) {
+	oldVersion, oldCommit := version, commit
+	defer func() { version, commit = oldVersion, oldCommit }()
+	for _, tc := range []struct{ version, commit, want string }{
+		{"0.1.0-dev", "unknown", "0.1.0-dev\n"},
+		{"0.1.0", "abc123", "0.1.0 (commit abc123)\n"},
+		{"0.1.0-dev", "abc123-dirty", "0.1.0-dev (commit abc123-dirty)\n"},
+	} {
+		version, commit = tc.version, tc.commit
+		var out, err bytes.Buffer
+		if code := run(context.Background(), []string{"--version"}, &out, &err); code != 0 || out.String() != tc.want || err.Len() != 0 {
+			t.Fatalf("version: code=%d out=%q err=%q", code, out.String(), err.String())
+		}
+	}
+}

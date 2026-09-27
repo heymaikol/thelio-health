@@ -1,0 +1,67 @@
+name: release
+on:
+  push:
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: fedora:44
+    steps:
+      - name: Install build tools in the disposable CI container
+        run: dnf -y install git gcc make rpm-build python3 tar gzip diffutils findutils
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: make check
+      - name: Build and inspect exact tagged artifacts
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 scripts/release.py "$RELEASE_TAG"
+          first=$(mktemp -d)
+          mv "dist/$RELEASE_TAG" "$first/artifacts"
+          python3 scripts/release.py "$RELEASE_TAG"
+          cmp "$first/artifacts/SHA256SUMS" "dist/$RELEASE_TAG/SHA256SUMS"
+          cd "dist/$RELEASE_TAG"
+          sha256sum --check SHA256SUMS
+          rpm -qpi ./*.rpm
+          rpm -qp --requires ./*.rpm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist/v*/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: artifacts
+      - name: Create a draft for final human review
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" = "$RELEASE_COMMIT"
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" \
+            --notes 'Initial supported target: Fedora 44 Linux x86_64. Verify downloads with SHA256SUMS. See the bundled README for installation and privilege boundaries.' \
+            ./*.tar.gz ./*.rpm SHA256SUMS

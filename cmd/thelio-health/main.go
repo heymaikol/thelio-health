@@ -17,6 +17,14 @@ import (
 )
 
 var version = "0.1.0-dev"
+var commit = "unknown"
+
+func versionString() string {
+	if commit == "unknown" {
+		return version
+	}
+	return version + " (commit " + commit + ")"
+}
 
 func run(ctx context.Context, args []string, out, errout io.Writer) int {
 	storage := len(args) > 0 && args[0] == "storage"
@@ -49,7 +57,7 @@ func run(ctx context.Context, args []string, out, errout io.Writer) int {
 		return 2
 	}
 	if *ver {
-		if _, err := fmt.Fprintln(out, version); err != nil {
+		if _, err := fmt.Fprintln(out, versionString()); err != nil {
 			return 2
 		}
 		return 0

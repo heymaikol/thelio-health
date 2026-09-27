@@ -9,11 +9,14 @@ health score, telemetry, automatic repairs, package installation, or internally 
 
 ## Build and run
 
-Linux and Go 1.23 or newer. Go modules fetch the pinned terminal UI dependencies
+Initial supported release target: **Fedora 44, Linux amd64 (x86_64)**.
+Other distributions and architectures are not claimed as supported releases.
+Development requires Go 1.23 or newer, Git and Make; release builds use the exact
+tested Go version in `.go-version`. Go modules fetch the pinned terminal UI dependencies
 on the first build; the application itself remains offline.
 
 ```sh
-go build -o bin/thelio-health ./cmd/thelio-health
+make build
 ./bin/thelio-health
 ./bin/thelio-health check --quick
 ./bin/thelio-health check --full
@@ -22,20 +25,70 @@ go build -o bin/thelio-health ./cmd/thelio-health
 ./bin/thelio-health --no-color
 ```
 
-For a user-local installation after building:
+`make build` only builds `bin/thelio-health`; it does not install anything or
+need root. `--version` includes the version and commit (with `-dirty` for a
+modified checkout). Direct `go build` remains possible but lacks injected commit
+metadata. Set `GOCACHE` to a writable directory if your default cache is read-only.
+
+## Local Linux installation and uninstall
+
+Check for an existing installation first: `command -v thelio-health` and
+`type -a thelio-health`. Do not overwrite a manual or RPM-managed copy blindly.
+After `make build`, choose one installation method:
 
 ```sh
-install -Dm755 bin/thelio-health "$HOME/.local/bin/thelio-health"
+# Per-user; ensure ~/.local/bin is on PATH.
+make install PREFIX="$HOME/.local"
+make uninstall PREFIX="$HOME/.local"
+
+# Or system-local (build as your ordinary user first).
+sudo make install
+sudo make uninstall
 ```
 
-Ensure `~/.local/bin` is on your PATH. No service or background process is installed.
-If building from a workspace containing an inaccessible or placeholder `.git`,
-use `go build -buildvcs=false -o bin/thelio-health ./cmd/thelio-health`.
-If the build cache is read-only, set `GOCACHE` to a writable directory.
+The default prefix is `/usr/local`; `DESTDIR` supports an isolated staging root,
+for example `make install DESTDIR=/tmp/thelio-stage PREFIX=/usr`. Install refuses
+an existing path. Uninstall removes only a binary identical to `bin/thelio-health`,
+so keep that build until uninstalling; it leaves shared directories intact.
+No service or background process is installed.
 
-Tested against Fedora 44 interfaces. Other modern Linux distributions can use
-most checks; reboot hints require DNF5, and service checks require systemd's JSON
-output. Unsupported versions and inaccessible interfaces become UNKNOWN.
+## Fedora RPM and release verification
+
+From a downloaded release directory containing both artifacts and `SHA256SUMS`:
+
+```sh
+sha256sum --check SHA256SUMS
+rpm -qpi thelio-health-0.1.0-1.x86_64.rpm
+rpm -qpl thelio-health-0.1.0-1.x86_64.rpm
+sudo rpm -i thelio-health-0.1.0-1.x86_64.rpm
+thelio-health --version
+# Later:
+sudo rpm -e thelio-health
+```
+
+The upstream RPM is unsigned; verify checksums from the trusted release location
+before installing. Checksums alone do not authenticate the publisher. `rpm -i`
+installs only this package and does not fetch diagnostic tools. The executable
+is `/usr/bin/thelio-health`, with license notices and documentation under
+`/usr/share`. RPM installation/uninstallation does not grant privileges or modify
+SMART, sudoers, udev, services, timers, or PolicyKit configuration.
+
+Alternatively, extract `thelio-health_0.1.0_linux_amd64.tar.gz` into an empty
+directory and run `./thelio-health` there without installation. The archive also
+includes license notices, this README and reproducible-build metadata.
+
+Optional tools listed below remain optional: missing or inaccessible tools mean
+UNKNOWN/partial coverage, not a broken installation. No optional RPM dependencies
+are installed automatically. Privileged SMART remains a separate explicit command:
+
+```sh
+sudo thelio-health storage --privileged
+```
+
+Build local candidate artifacts with `python3 scripts/release.py --preview v0.1.0`
+(requires the pinned Go version, Python 3 and Fedora `rpm-build`). See the short
+[release process](docs/releasing.md) for tagged builds, CI, reproducibility limits,
+and publishing a reviewed draft. No release has been published by these scripts.
 
 ## Modes and output
 
