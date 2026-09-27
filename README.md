@@ -1,0 +1,231 @@
+# thelio-health
+
+Read-only, offline Linux workstation health diagnostics. Answers **what needs
+attention, what looks normal, and what could not be checked**. Built first for a
+System76 Thelio on Fedora, without requiring System76 or NVIDIA hardware.
+
+Version 0.1 is an initial usable CLI, not a hardware certification tool. No
+health score, telemetry, automatic repairs, package installation, or `sudo`.
+
+## Build and run
+
+Linux and Go 1.23 or newer. The Go standard library is the only build dependency.
+
+```sh
+go build -o bin/thelio-health ./cmd/thelio-health
+./bin/thelio-health
+./bin/thelio-health check --quick
+./bin/thelio-health check --full
+./bin/thelio-health --json
+./bin/thelio-health --json --redact > report.json
+./bin/thelio-health --no-color
+```
+
+For a user-local installation after building:
+
+```sh
+install -Dm755 bin/thelio-health "$HOME/.local/bin/thelio-health"
+```
+
+Ensure `~/.local/bin` is on your PATH. No service or background process is installed.
+If building from a workspace containing an inaccessible or placeholder `.git`,
+use `go build -buildvcs=false -o bin/thelio-health ./cmd/thelio-health`.
+If the build cache is read-only, set `GOCACHE` to a writable directory.
+
+Tested against Fedora 44 interfaces. Other modern Linux distributions can use
+most checks; reboot hints require DNF5, and service checks require systemd's JSON
+output. Unsupported versions and inaccessible interfaces become UNKNOWN.
+
+## Modes and output
+
+| Mode | Scope |
+| --- | --- |
+| Default / `check` | Current metrics, SMART, GPU, sensors, systemd, current-boot kernel and crash evidence from the last 24 hours |
+| `--quick` | Current metrics and systemd; skips SMART and historical journal queries |
+| `--full` | Default checks plus the previous boot's kernel sample, cached fwupd update metadata, and DNF5 reboot hint |
+
+`--timeout=5s` sets each external command's deadline (maximum 1 minute).
+Commands run sequentially; this is not an overall scan deadline. Output per
+command stream is capped at 4 MiB. Ctrl-C cancels command execution.
+
+Text groups warnings and critical findings first, then categories and unavailable
+checks. Colors are automatic on terminals; `NO_COLOR` and `--no-color` disable
+them. Every warning includes evidence, its source, why it matters, and a safe next
+step. Full details are also available as JSON.
+
+```text
+thelio-health 0.1.0-dev  •  WARNING  •  coverage: partial  •  standard
+0 critical · 1 warning · 2 unavailable. Snapshot of selected checks.
+```
+
+An unavailable tool is never converted into a drive or GPU failure.
+
+## Health interpretation
+
+| Severity | Meaning |
+| --- | --- |
+| PASS | The named observation passed its specific policy |
+| INFO | Context or a signal without a defensible fault threshold |
+| WARNING | Evidence deserves investigation; failure is not established |
+| CRITICAL | A reported failure, integrity error, hardware critical limit, or severe resource shortage |
+| UNKNOWN | Missing, inaccessible, invalid, unsupported, or incomplete data |
+
+Overall severity is CRITICAL if any critical finding exists, otherwise WARNING
+if any warning exists. With no detected problems, any UNKNOWN finding makes the
+overall result UNKNOWN, with `coverage: partial`. Otherwise it is PASS when at
+least one check passed. UNKNOWN means **incomplete assessment**, not unhealthy.
+Coverage refers only to the checks selected for this run. A PASS is not a claim
+that every component is healthy.
+
+Exit codes: **0** no detected issues in completed selected checks; **1** warning
+or critical finding; **2** usage/report-writing error; **3** incomplete assessment
+without detected issues; **130** canceled. JSON is written even for exits 1 or 3.
+
+## What it checks
+
+| Area | Interfaces and interpretation |
+| --- | --- |
+| CPU | `/proc/cpuinfo`, load averages, cpufreq policies, thermal throttle counters. Warns when both 5- and 15-minute load exceed 1.5× logical CPUs. Load includes I/O wait; it is not CPU utilization. Historical throttle counts and governors are context. |
+| Memory | `MemAvailable`, RAM and swap totals, memory PSI, EDAC corrected/uncorrected counters, kernel OOM evidence. Ordinary cache and swap use are not failures. |
+| Storage | Local mounted filesystem byte/inode availability through `findmnt`; read-only mounts as context; physical disks through `lsblk`; ATA/SCSI/NVMe SMART through `smartctl` JSON. |
+| GPU | PCI capability detection; NVIDIA temperature, utilization, VRAM and thermal/power-brake reasons through `nvidia-smi`; Xid evidence from kernel logs. Non-NVIDIA machines skip NVIDIA queries. |
+| Thermals | hwmon temperatures, device limits and alarms; fan RPM and explicit controller fault/alarm flags. System76 IO fans work through the standard interface. |
+| OS | Release, kernel, uptime, failed systemd units including mounts with failure time/result, degraded state, bounded kernel journal classification, structured systemd-coredump events. Full mode adds previous-boot evidence and DNF5 reboot recommendations. |
+| Network | Non-loopback link states and recognized network-driver errors; failed NetworkManager units appear in systemd results. No DNS, ping, speed test, or external traffic. |
+| Hardware / power | Non-unique DMI platform fields, PCI/USB counts, voltage alarm flags, recognized ACPI/power errors. Full mode queries firmware releases from existing local metadata. |
+
+Resource policies are explicit heuristics: space/inodes warn at ≤10% remaining,
+critical only when none remain. A low percentage on a large drive does not
+by itself establish critical exhaustion. Memory warns for <10% available plus ≥1% full PSI over 60 seconds,
+or ≥10% full PSI independently; <2% available plus ≥10% full PSI is critical.
+NVMe critical-warning flags and failing SMART/prefail status are critical;
+lifetime media errors, recognized ATA pending/uncorrectable sector attributes,
+and consumed endurance warrant review. Vendor-specific ATA IDs alone are not interpreted.
+Historical SMART errors are not automatically current failures. Recent journal
+errors warrant WARNING, not an unsupported claim of an ongoing failure. Previous-
+boot events older than 24 hours, or with unknown age, are INFO; recent ones retain
+their rule severity. Persisted Btrfs counters are INFO unless separate new-error
+evidence exists. Log matches count records, which can repeat the same incident.
+
+One currently failed system unit can legitimately make the overall state WARNING.
+Failure age is shown when systemd exposes it; age alone does not prove harmlessness.
+The degraded manager state is INFO when failed units already explain it, avoiding
+double counting. A unit that has recovered between queries is reported as INFO.
+There is no service-name allowlist or automatic reset of failed states.
+
+Temperatures use exposed device limits, not a universal CPU/GPU cutoff. Values
+outside plausible sensor ranges and impossible limits are rejected or ignored.
+Uncalibrated motherboard voltage readings are not interpreted. Zero fan RPM
+alone is INFO. NVIDIA idle and software power caps are not fault conditions.
+
+## Optional Fedora packages
+
+Package names were checked against Fedora package records and the development
+machine. The program does not install anything.
+
+| Package / utility | Benefit |
+| --- | --- |
+| `util-linux-core` / `findmnt`, `util-linux` / `lsblk` | Local filesystem capacity and block-device enumeration |
+| `smartmontools` / `smartctl` | SMART and NVMe health; normally needs device access |
+| NVIDIA driver-provided `nvidia-smi` | NVIDIA metrics; use the tool matching your existing driver installation |
+| `systemd` / `systemctl`, `journalctl` | Services and historical kernel evidence |
+| `fwupd` / `fwupdmgr` | Full-mode cached firmware update information |
+| `dnf5-plugins` / `dnf5 needs-restarting` | Full-mode reboot hint; JSON support and existing repository cache are required |
+| `lm_sensors` / `sensors` | Useful manual cross-check with board-specific labels/calibration; not required by the direct hwmon collector |
+| `nvme-cli` / `nvme` | Useful manual NVMe diagnostics; v1 obtains NVMe health via smartctl, so it is not a runtime requirement |
+| `dmidecode` | Manual SMBIOS/ECC inventory when permitted; v1 reads safe sysfs DMI fields instead |
+
+No `sensors-detect`, device self-tests, SMART enable commands, firmware refresh,
+update commands, or power profile changes are run.
+
+## Permissions and offline behavior
+
+Run as your ordinary user first. `/proc` and hwmon commonly work without root.
+SMART often does not. Journal access depends on distribution policy, groups,
+retention and namespace. Systemd/fwupd D-Bus access may be blocked in sandboxes.
+An administrator can explicitly run the binary with existing additional
+privileges; the program never escalates itself or changes access controls.
+
+`smartctl -n standby` avoids waking supported sleeping ATA disks for diagnostics;
+unsupported devices/controllers may still spin up. All device commands request
+information, never repairs or self-tests.
+
+Full mode uses DNF5 `--cacheonly` and suppresses fwupd metadata/remote/report
+prompts. It never requests refresh, downloads or uploads. Missing cache is
+UNKNOWN, not a reason to go online. Installed utilities/daemons may maintain
+their own operational logs; thelio-health does not change system configuration.
+A kernel task blocked in uninterruptible I/O may outlive a userspace timeout.
+
+## JSON and privacy
+
+JSON schema version 1 contains `schema_version`, `version`, `generated_at`,
+`mode`, `overall`, `coverage`, `redacted`, and `findings`. Each finding includes
+`id`, `category`, `severity`, `summary`, `evidence`, `source`, and optional `why`,
+`next`, and an allowlisted `reason` for unavailable checks. IDs identify checks within a report; numeric device indices are not
+persistent hardware identities. Consumers should tolerate additional fields and
+finding IDs. Evidence is explanatory text, not a stable metrics API.
+
+Default reports are **local diagnostic reports, not anonymized exports**.
+The collector does not intentionally export serial numbers, MAC/IP addresses,
+UUIDs, hostnames or usernames. Mount paths, unit names, hardware models and raw
+matched journal messages can still identify a machine or person.
+
+Use `--redact` before sharing. It removes **all collected evidence**, preserving
+static check IDs, summaries, severities, sources, availability reasons and advice. This sacrifices
+measurements and exact troubleshooting details instead of relying on incomplete
+regular-expression redaction. Timestamp, program version and selected mode remain.
+This is evidence removal, **not guaranteed anonymization**: the combination of
+check categories, findings, timestamp and version can still be distinctive.
+Review even a redacted report before publication. Nothing is uploaded.
+
+## Limits and next steps
+
+- One snapshot, no background monitoring or baselines. Throttle/error counters
+  can be historical. CPU topology fields depend on architecture.
+- Filesystem checks cover ext2/3/4, XFS, Btrfs, VFAT, F2FS and ZFS mounts visible
+  in this namespace. No network/FUSE probes, unmounted partition checks, RAID
+  assessment, Btrfs metadata accounting, quota analysis, or filesystem scrubs.
+  Btrfs and VFAT may expose no fixed inode pool.
+- Read-only mounts can be intentional. V1 only escalates recognized filesystem
+  error evidence; it does not infer failed mounts from `/etc/fstab` expectations.
+- No memory test. No EDAC counters does not tell us whether ECC is installed.
+- hwmon labels and limits can be wrong or require board calibration. Thermistor
+  voltage channels are skipped. Non-NVIDIA GPUs get hwmon and journal coverage;
+  proprietary vendor diagnostics are not implemented.
+- Kernel matching is deliberately specific. Other warning/error priorities are
+  counted as INFO for manual review. Current boot is limited to the last 24 hours
+  and newest 2,000 records; previous boot to its newest 2,000. Truncation, empty
+  kernel samples, and access limitations are reported. Binary journal messages are decoded; malformed or ambiguous records add an
+  UNKNOWN coverage finding while other valid records are still evaluated. Older boots and userspace
+  OOM killers are not comprehensively covered. Coredumps use systemd's structured MESSAGE_ID rather than English message text; reporting still depends
+  on journald retention and configuration.
+- Offline firmware metadata cannot establish update freshness. System76 firmware
+  management and `system76-power` controls are intentionally not invoked. No
+  reliable general-purpose desktop PSU health test is available here.
+- No expected network configuration is assumed: unplugged Wi-Fi or unused
+  virtual interfaces are ordinary context. Link up does not prove connectivity.
+- Live validation covered both a restricted development namespace and the host
+  as the normal user. GPU/systemd checks worked on the host; SMART device access
+  remained permission-denied and ECC/PSU telemetry was not exposed.
+
+A TUI can follow if repeated interactive inspection warrants it. The current
+report is also suitable for a future renderer without changing collection.
+See [design and interface research](docs/design.md) for the choices behind v1.
+
+## Development
+
+```sh
+go test ./...
+go test -race -cover ./...
+go vet ./...
+```
+
+Tests use synthetic fixtures and temporary proc/sys trees. They cover healthy
+and failing systems, OOM/Xid/I/O evidence, overheating, low disk/inodes, SMART
+bitmasks and partial failures, failed/recovered units, missing GPU/tools, permission failures, malformed data,
+empty/truncated journals, redaction, output errors, process deadlines and output
+limits, inherited-pipe cleanup, stale events, and adversarial identifiers. No actual
+hardware access is needed for unit tests. See [the audit](docs/audit.md) for verified
+problems, fixes, host evidence, and remaining scope gaps.
+
+MIT licensed. This project is independent of System76, Fedora and NVIDIA.

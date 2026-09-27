@@ -1,0 +1,1 @@
+{"filesystems":[{"target":"/","fstype":"btrfs","options":"rw,relatime","size":100000000000,"avail":50000000000,"ino.total":"0","ino.avail":"0"},{"target":"/boot","fstype":"ext4","options":"ro","size":1000000000,"avail":500000000,"ino.total":"1000","ino.avail":"900"}]}

@@ -1,0 +1,4 @@
+{"MESSAGE":"Linux version fixture","PRIORITY":"6","__REALTIME_TIMESTAMP":"1000000"}
+{"MESSAGE":"Out of memory: Killed process 123 (fixture)","PRIORITY":"3","__REALTIME_TIMESTAMP":"2000000"}
+{"MESSAGE":"NVRM: Xid (PCI:0000:01:00): 79, GPU has fallen off the bus.","PRIORITY":"3","__REALTIME_TIMESTAMP":"3000000"}
+{"MESSAGE":"I/O error, dev nvme0n1, sector 0","PRIORITY":"3","__REALTIME_TIMESTAMP":"4000000"}

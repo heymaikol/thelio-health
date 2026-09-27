@@ -1,0 +1,19 @@
+/bin/
+/coverage.out
+/.audit/
+
+# Local tool state and generated outputs
+/.agents/
+/.codex/
+/.cache/
+/coverage*.out
+*.test
+*.prof
+
+# Editors and temporary files
+.idea/
+.vscode/
+*~
+*.swp
+*.swo
+.DS_Store

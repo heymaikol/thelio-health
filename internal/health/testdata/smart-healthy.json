@@ -1,0 +1,1 @@
+{"smart_status":{"passed":true},"nvme_smart_health_information_log":{"critical_warning":0,"percentage_used":3,"media_errors":0,"available_spare":100,"available_spare_threshold":10},"temperature":{"current":45},"serial_number":"DO-NOT-EXPORT","model_name":"Fixture NVMe"}
