@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,7 +84,7 @@ func render(t *testing.T, d *dashboard, w, h int) (string, tcell.SimulationScree
 }
 
 func TestRenderingAndResize(t *testing.T) {
-	for _, size := range [][2]int{{120, 30}, {80, 24}, {40, 18}, {24, 12}} {
+	for _, size := range [][2]int{{120, 30}, {80, 24}, {60, 15}, {40, 18}, {24, 12}} {
 		d := newDashboard(nil, true)
 		d.accept(sample())
 		text, s := render(t, d, size[0], size[1])
@@ -215,6 +216,7 @@ func TestRefreshAndCollectorFailure(t *testing.T) {
 		r.Finish()
 		return r
 	}, true)
+	d.accept(sample())
 	s := tcell.NewSimulationScreen("UTF-8")
 	d.app.SetScreen(s)
 	finished := make(chan error, 1)
@@ -230,7 +232,16 @@ func TestRefreshAndCollectorFailure(t *testing.T) {
 	wait(entered)
 	// While collecting, another refresh must not create a second worker.
 	checked := make(chan struct{})
-	go d.app.QueueUpdate(func() { d.refresh(); close(checked) })
+	go d.app.QueueUpdate(func() {
+		d.refresh()
+		d.inspect(0)
+		d.key(tcell.NewEventKey(tcell.KeyRune, '?', 0))
+		d.key(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
+		if d.report.Overall != health.Warning || d.selectedFinding() == nil {
+			t.Error("refresh discarded previous report or blocked navigation")
+		}
+		close(checked)
+	})
 	wait(checked)
 	if calls.Load() != 1 {
 		t.Fatal("concurrent collection")
@@ -301,5 +312,204 @@ func TestHelpPreservesListPositionAndRedaction(t *testing.T) {
 	}
 	if !strings.Contains(d.detail.GetText(false), "redacted") {
 		t.Fatal("redaction not visible")
+	}
+}
+
+func TestHelpRestoresDetailScroll(t *testing.T) {
+	for _, closeKey := range []rune{'?', 'q'} {
+		d := newDashboard(nil, true)
+		r := sample()
+		r.Findings[0].Evidence = strings.Repeat("long evidence ", 200)
+		d.accept(r)
+		d.inspect(0)
+		render(t, d, 40, 18)
+		d.detail.ScrollTo(12, 0)
+		d.key(tcell.NewEventKey(tcell.KeyRune, '?', 0))
+		render(t, d, 40, 18)
+		d.detail.ScrollTo(3, 0)
+		d.key(tcell.NewEventKey(tcell.KeyRune, closeKey, 0))
+		render(t, d, 40, 18)
+		if row, _ := d.detail.GetScrollOffset(); row != 12 {
+			t.Fatalf("help returned to row %d", row)
+		}
+	}
+}
+
+func TestRefreshVisibleOnShortScreens(t *testing.T) {
+	for _, size := range [][2]int{{24, 6}, {40, 8}, {60, 10}, {80, 8}, {120, 8}} {
+		d := newDashboard(nil, true)
+		d.accept(sample())
+		d.busy = true
+		text, _ := render(t, d, size[0], size[1])
+		if !strings.Contains(text, "refreshing") || !strings.Contains(text, "WARNING") || !strings.Contains(text, "q") {
+			t.Fatalf("%v: %s", size, text)
+		}
+	}
+}
+
+func TestCollectionLifecycle(t *testing.T) {
+	for _, mode := range []string{"screen error", "panic", "q", "escape"} {
+		t.Run(mode, func(t *testing.T) {
+			entered := make(chan struct{})
+			exited := make(chan struct{})
+			d := newDashboard(func(ctx context.Context) health.Report {
+				defer close(exited)
+				close(entered)
+				if mode == "panic" {
+					panic("private device data")
+				}
+				<-ctx.Done()
+				return sample()
+			}, true)
+			s := tcell.NewSimulationScreen("UTF-8")
+			d.app.SetScreen(s)
+			done := make(chan error, 1)
+			go func() { _, err := d.run(context.Background()); done <- err }()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("collector did not start")
+			}
+			switch mode {
+			case "screen error":
+				d.app.QueueEvent(tcell.NewEventError(fmt.Errorf("screen failed")))
+			case "q":
+				d.app.QueueEvent(tcell.NewEventKey(tcell.KeyRune, 'q', 0))
+			case "escape":
+				d.app.QueueEvent(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
+			}
+			select {
+			case err := <-done:
+				if w, h := s.Size(); w != 0 || h != 0 {
+					t.Error("terminal screen not finalized")
+				}
+				if mode == "panic" && (err == nil || err.Error() != "health collection panicked") {
+					t.Fatalf("panic error: %v", err)
+				}
+				if mode == "screen error" && (err == nil || err.Error() != "screen failed") {
+					t.Fatalf("screen error: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("terminal exit stranded collector")
+			}
+			select {
+			case <-exited:
+			default:
+				t.Fatal("collector not joined")
+			}
+		})
+	}
+}
+
+func TestManyFindingsAndUnicode(t *testing.T) {
+	r := sample()
+	for i := 0; i < 80; i++ {
+		r.Findings = append(r.Findings, health.Finding{
+			ID: fmt.Sprintf("unit.%d", i), Category: "OS", Severity: health.Warning,
+			Summary: "Duplicate-looking summary", Evidence: strings.Repeat("長い-service-", 20) + "/var/log/a [b]/é",
+			Next: strings.Repeat("Inspect the unit and its journal. ", 100) + "END-ACTION",
+		}, health.Finding{ID: fmt.Sprintf("unknown.%d", i), Category: "GPU", Severity: health.Unknown})
+	}
+	r.Finish()
+	d := newDashboard(nil, true)
+	d.accept(r)
+	if d.rows[81].category != "@unavailable" {
+		t.Fatal("unavailable checks displaced actionable findings")
+	}
+	d.list.SetCurrentItem(70)
+	key := d.rows[70].key
+	d.inspect(70)
+	d.detail.ScrollToEnd()
+	text, _ := render(t, d, 24, 12)
+	if !strings.Contains(text, "END-ACTION") {
+		t.Fatal("long next action inaccessible", text)
+	}
+	d.key(tcell.NewEventKey(tcell.KeyEscape, 0, 0))
+	d.accept(r)
+	if d.rows[d.list.GetCurrentItem()].key != key {
+		t.Fatal("duplicate summaries lost stable ID selection")
+	}
+	text, _ = render(t, d, 24, 12)
+	if !strings.Contains(text, "WARNING") {
+		t.Fatal(text)
+	}
+}
+
+type panicScreen struct {
+	tcell.SimulationScreen
+	finalized bool
+}
+
+func (s *panicScreen) Show() { panic("render failure") }
+func (s *panicScreen) Fini() { s.finalized = true; s.SimulationScreen.Fini() }
+
+func TestRenderPanicRestoresScreenAndJoinsCollector(t *testing.T) {
+	exited := make(chan struct{})
+	d := newDashboard(func(ctx context.Context) health.Report {
+		defer close(exited)
+		<-ctx.Done()
+		return sample()
+	}, true)
+	s := &panicScreen{SimulationScreen: tcell.NewSimulationScreen("UTF-8")}
+	d.app.SetScreen(s)
+	defer func() {
+		if recover() == nil || !s.finalized {
+			t.Error("render panic did not finalize terminal")
+		}
+		select {
+		case <-exited:
+		default:
+			t.Error("render panic did not join collection")
+		}
+	}()
+	d.run(context.Background())
+}
+
+func TestNavigationAndResizeDoNotCollect(t *testing.T) {
+	var calls atomic.Int32
+	d := newDashboard(func(context.Context) health.Report {
+		calls.Add(1)
+		return sample()
+	}, true)
+	d.accept(sample())
+	for _, key := range []rune{'j', 'k', '?', '?'} {
+		d.key(tcell.NewEventKey(tcell.KeyRune, key, 0))
+	}
+	d.inspect(0)
+	for _, size := range [][2]int{{24, 12}, {40, 12}, {60, 15}, {80, 24}, {120, 30}} {
+		render(t, d, size[0], size[1])
+	}
+	if calls.Load() != 0 {
+		t.Fatal("navigation or resize ran diagnostics")
+	}
+}
+
+func TestTinyTerminalHint(t *testing.T) {
+	entered := make(chan struct{})
+	d := newDashboard(func(ctx context.Context) health.Report {
+		close(entered)
+		<-ctx.Done()
+		return sample()
+	}, true)
+	s := tcell.NewSimulationScreen("UTF-8")
+	d.app.SetScreen(s)
+	s.SetSize(15, 4)
+	done := make(chan struct{})
+	go func() { d.run(context.Background()); close(done) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("UI stalled")
+	}
+	d.app.QueueUpdate(func() {
+		if text := screenText(s); !strings.Contains(text, "Too small") || !strings.Contains(text, "Resize; q") {
+			t.Error("missing resize/exit hint", text)
+		}
+	})
+	d.app.QueueEvent(tcell.NewEventKey(tcell.KeyCtrlC, 0, 0))
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("tiny terminal trapped focus")
 	}
 }

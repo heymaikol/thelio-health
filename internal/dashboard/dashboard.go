@@ -19,6 +19,11 @@ type row struct {
 	finding                        *health.Finding
 }
 
+type snapshot struct {
+	report health.Report
+	err    error
+}
+
 type dashboard struct {
 	app                                        *tview.Application
 	root                                       *tview.Flex
@@ -33,6 +38,10 @@ type dashboard struct {
 	ctx                                        context.Context
 	cancel                                     context.CancelFunc
 	workers                                    sync.WaitGroup
+	completed                                  *tcell.EventKey
+	results                                    chan snapshot
+	collectionErr                              error
+	helpRow, helpColumn                        int
 }
 
 // Run owns the terminal until the user quits. Collection is serialized and
@@ -44,7 +53,10 @@ func Run(ctx context.Context, collect func(context.Context) health.Report, noCol
 
 func (d *dashboard) run(ctx context.Context) (health.Report, error) {
 	d.ctx, d.cancel = context.WithCancel(ctx)
-	defer d.cancel()
+	defer func() {
+		d.cancel()
+		d.workers.Wait()
+	}()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -62,15 +74,18 @@ func (d *dashboard) run(ctx context.Context) (health.Report, error) {
 			started = true
 			d.refresh()
 		}
+		if w < 20 || h < 6 {
+			s.Clear()
+			tview.Print(s, "Too small", 0, 0, w, tview.AlignLeft, tcell.ColorDefault)
+			tview.Print(s, "Resize; q back/quit", 0, 1, w, tview.AlignLeft, tcell.ColorDefault)
+			return true
+		}
 		d.layout(w, h)
 		return false
 	})
 	err := d.app.Run()
-	d.cancel()
-	// The normal quit path waits for the canceled snapshot before stopping the UI.
-	// If screen initialization fails, no worker was started.
-	if d.quitting {
-		d.workers.Wait()
+	if err == nil {
+		err = d.collectionErr
 	}
 	if d.interrupted {
 		return d.report, context.Canceled
@@ -79,7 +94,7 @@ func (d *dashboard) run(ctx context.Context) (health.Report, error) {
 }
 
 func newDashboard(collect func(context.Context) health.Report, noColor bool) *dashboard {
-	d := &dashboard{app: tview.NewApplication(), collect: collect, noColor: noColor, selection: map[string]string{}}
+	d := &dashboard{app: tview.NewApplication(), collect: collect, noColor: noColor, selection: map[string]string{}, results: make(chan snapshot, 1), completed: tcell.NewEventKey(tcell.KeyNUL, 0, 0)}
 	text := func() *tview.TextView {
 		v := tview.NewTextView().SetTextColor(tcell.ColorDefault).SetDynamicColors(false).SetWrap(true).SetWordWrap(true)
 		v.SetBackgroundColor(tcell.ColorDefault)
@@ -108,15 +123,18 @@ func (d *dashboard) refresh() {
 	d.workers.Add(1)
 	go func() {
 		defer d.workers.Done()
-		report := d.collect(d.ctx)
-		d.app.QueueUpdateDraw(func() {
-			d.busy = false
-			if d.quitting {
-				d.app.Stop()
-				return
+		result := snapshot{}
+		defer func() {
+			if recover() != nil {
+				// Do not expose panic values, which may contain collected private data.
+				result.err = fmt.Errorf("health collection panicked")
 			}
-			d.accept(report)
-		})
+			d.results <- result
+			// QueueEvent does not wait for the UI to acknowledge the result, unlike
+			// QueueUpdateDraw. A stopped UI must not strand the collection worker.
+			d.app.QueueEvent(d.completed)
+		}()
+		result.report = d.collect(d.ctx)
 	}()
 }
 
@@ -207,6 +225,19 @@ func (d *dashboard) inspect(i int) {
 }
 
 func (d *dashboard) key(e *tcell.EventKey) *tcell.EventKey {
+	if e == d.completed {
+		result := <-d.results
+		d.busy = false
+		if result.err != nil {
+			d.collectionErr = result.err
+			d.quit()
+		} else if d.quitting {
+			d.app.Stop()
+		} else {
+			d.accept(result.report)
+		}
+		return nil
+	}
 	d.remember()
 	if e.Key() == tcell.KeyCtrlC {
 		d.interrupted = true
@@ -218,6 +249,9 @@ func (d *dashboard) key(e *tcell.EventKey) *tcell.EventKey {
 		switch {
 		case d.help:
 			d.help = false
+			d.showBody()
+			d.detail.ScrollTo(d.helpRow, d.helpColumn)
+			return nil
 		case d.finding != "":
 			d.finding = ""
 		case d.category != "":
@@ -230,9 +264,16 @@ func (d *dashboard) key(e *tcell.EventKey) *tcell.EventKey {
 		d.rebuild()
 		return nil
 	case e.Rune() == '?':
+		if !d.help {
+			d.helpRow, d.helpColumn = d.detail.GetScrollOffset()
+		}
 		d.help = !d.help
-		d.detail.ScrollToBeginning()
 		d.showBody()
+		if d.help {
+			d.detail.ScrollToBeginning()
+		} else {
+			d.detail.ScrollTo(d.helpRow, d.helpColumn)
+		}
 		return nil
 	case e.Rune() == 'r':
 		d.refresh()
@@ -258,6 +299,15 @@ func (d *dashboard) layout(width, height int) {
 	counts := countFindings(d.report.Findings)
 	if d.report.SchemaVersion != 0 {
 		title = string(d.report.Overall) + " | thelio-health"
+	}
+	if d.busy {
+		title = string(d.report.Overall) + " | refreshing..."
+		if d.report.SchemaVersion == 0 {
+			title = "Collecting checks..."
+		}
+	}
+	if d.quitting {
+		title = "Canceling collection..."
 	}
 	lines := []string{title}
 	if d.report.SchemaVersion != 0 {
@@ -294,7 +344,10 @@ func (d *dashboard) layout(width, height int) {
 		status = "No WARNING or CRITICAL findings"
 	}
 	if d.busy {
-		status = "Collecting sequential checks... q back/quit"
+		status = "Previous snapshot shown; checks running"
+		if d.report.SchemaVersion == 0 {
+			status = "Sequential checks; Ctrl-C cancels"
+		}
 	}
 	if d.quitting {
 		status = "Canceling collection..."

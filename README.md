@@ -86,7 +86,9 @@ there is no polling, automatic SMART loop, trend storage, or background process.
 Repeated refresh presses during collection are ignored. Selection is retained by
 category/check ID when that entry remains present. IDs containing device indices
 are not persistent hardware identities. Quick/full selection, timeouts, and
-redaction persist across refreshes.
+redaction persist across refreshes. Help returns to the same detail scroll position.
+On short screens, refresh status stays on the first line alongside the previous
+overall severity. Screens smaller than 20 columns or 6 rows show a resize hint.
 
 Interactive selection rules:
 

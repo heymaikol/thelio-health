@@ -74,7 +74,7 @@ func run(ctx context.Context, args []string, out, errout io.Writer) int {
 			return 130
 		}
 		if err != nil {
-			fmt.Fprintln(errout, "Could not open dashboard:", err, "\nUse thelio-health check for a plain report.")
+			fmt.Fprintln(errout, "Dashboard failed:", err, "\nUse thelio-health check for a plain report.")
 			return 2
 		}
 		return reportExit(r)
