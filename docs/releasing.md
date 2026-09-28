@@ -135,6 +135,15 @@ clean checkouts containing committed untidy input. Repeat release validation
 from a fresh clone with the pinned toolchain; a cold Go cache alone is not a
 substitute for reproducing the CI checkout and user/ownership setup.
 
+The next hosted branch run passed the module and Go checks but failed the
+install lifecycle test: its smaller container tool set omitted `diffutils`,
+which provides `cmp` for safe uninstall. Local validation and the release
+container already had it installed. Branch CI now explicitly installs it too.
+Reproduce branch tests with the branch workflow's package list before adding
+release packaging tools; a richer container can hide missing prerequisites.
+Lifecycle assertions include captured command output and verify that rejection
+of a replacement file actually reports differing contents.
+
 The unrelated Node 20 annotation did not cause the failure; the hosted runner
 already ran those actions under Node 24. Official checkout v7.0.1 and setup-go
 v7.0.0 declare Node 24, but their major-version updates are deferred to a

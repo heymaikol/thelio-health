@@ -31,7 +31,8 @@ class ReleaseTests(unittest.TestCase):
             (root / "main.go").write_text("package main\nfunc main() {}\n")
             git("add", ".")
             git("commit", "-m", "Canonical module")
-            self.assertEqual(gate().returncode, 0)
+            result = gate()
+            self.assertEqual(result.returncode, 0, msg=result)
             # A canonical but uncommitted edit must fail even when staged.
             module.write_text(module.read_text().replace("1.23", "1.24"))
             self.assertNotEqual(gate().returncode, 0)
@@ -80,8 +81,8 @@ class ReleaseTests(unittest.TestCase):
         for version in ("", "v0.1.0", "0.1.0;touch /tmp/unwanted"):
             result = subprocess.run([str(release.ROOT / "scripts/build")],
                                     env=dict(os.environ, VERSION=version), capture_output=True)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn(b"VERSION must", result.stderr)
+            self.assertEqual(result.returncode, 2, msg=result)
+            self.assertIn(b"VERSION must", result.stderr, msg=result)
 
     def test_install_preserves_existing_files_and_uninstall_checks_identity(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -91,15 +92,19 @@ class ReleaseTests(unittest.TestCase):
             binary.write_text("test executable")
             command = ["make", "-f", str(release.ROOT / "Makefile"),
                        f"DESTDIR={root / 'staging'}", "PREFIX=/usr"]
-            def make(target):
-                return subprocess.run(command + [target], cwd=root, capture_output=True)
-            self.assertEqual(make("install").returncode, 0)
+            def make(target, expected=0):
+                result = subprocess.run(command + [target], cwd=root, capture_output=True,
+                                        env=dict(os.environ, LC_ALL="C"))
+                self.assertEqual(result.returncode, expected, msg=result)
+                return result
+            make("install")
             installed = root / "staging/usr/bin/thelio-health"
-            self.assertNotEqual(make("install").returncode, 0)
+            make("install", expected=2)
             self.assertEqual(installed.read_text(), "test executable")
             installed.write_text("unrelated replacement")
-            self.assertNotEqual(make("uninstall").returncode, 0)
+            result = make("uninstall", expected=2)
+            self.assertIn(b"differ", result.stdout, msg=result)
             self.assertEqual(installed.read_text(), "unrelated replacement")
             installed.write_bytes(binary.read_bytes())
-            self.assertEqual(make("uninstall").returncode, 0)
+            make("uninstall")
             self.assertFalse(any(p.is_file() for p in (root / "staging").rglob("*")))
