@@ -1,7 +1,7 @@
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-.PHONY: build install uninstall check
+.PHONY: build install uninstall check check-modules
 build:
 	./scripts/build
 
@@ -17,12 +17,15 @@ uninstall:
 	cmp bin/thelio-health "$(DESTDIR)$(PREFIX)/bin/thelio-health"
 	rm -- "$(DESTDIR)$(PREFIX)/bin/thelio-health"
 
-check:
+check-modules:
+	git rev-parse --show-toplevel
+	go mod verify
+	go mod tidy
+	git diff --exit-code HEAD -- go.mod go.sum
+
+check: check-modules
 	test -z "$$(gofmt -l cmd internal)"
 	go vet ./...
 	go test ./...
 	go test -race ./...
-	go mod verify
-	go mod tidy
-	git diff --exit-code -- go.mod go.sum
 	python3 -m unittest discover -s scripts -p '*_test.py'

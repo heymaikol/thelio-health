@@ -13,6 +13,38 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_module_gate_requires_checkout_and_rejects_dirty_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            command = ["make", "-f", str(release.ROOT / "Makefile"), "check-modules"]
+            def gate():
+                return subprocess.run(command, cwd=root, capture_output=True)
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            self.assertNotEqual(gate().returncode, 0)
+            git("init")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            module = root / "go.mod"
+            module.write_text("module example.invalid/test\n\ngo 1.23\n")
+            (root / "go.sum").touch()
+            (root / "main.go").write_text("package main\nfunc main() {}\n")
+            git("add", ".")
+            git("commit", "-m", "Canonical module")
+            self.assertEqual(gate().returncode, 0)
+            # A canonical but uncommitted edit must fail even when staged.
+            module.write_text(module.read_text().replace("1.23", "1.24"))
+            self.assertNotEqual(gate().returncode, 0)
+            git("add", "go.mod")
+            self.assertNotEqual(gate().returncode, 0)
+            git("reset", "--hard", "HEAD")
+            # A clean checkout of committed untidy input must also fail.
+            module.write_text(module.read_text() + "\n\n")
+            git("add", "go.mod")
+            git("commit", "-m", "Untidy module")
+            self.assertNotEqual(gate().returncode, 0)
+            self.assertEqual(module.read_text(), "module example.invalid/test\n\ngo 1.23\n")
+
     def test_versions(self):
         self.assertEqual(release.release_version("v0.1.0"), "0.1.0")
         for value in ("", "0.1.0", "v01.1.0", "v1.0", "v1.0.0-dev", "v1.0.0\n", "v1.0.0;echo bad"):

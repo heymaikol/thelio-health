@@ -112,8 +112,35 @@ Rootless verification had only expected ownership differences. The maintainer al
 validated system-wide RPM installation, the packaged standard check, and removal
 on the Fedora 44 Thelio using the `af32294` candidate. Checksums and binary identity
 matched; the check reported the expected WARNING (one failed service, five
-unavailable checks), and RPM confirmed removal. The first hosted workflow run
-remains to be verified after the approved tag push.
+unavailable checks), and RPM confirmed removal.
+
+The first hosted run (36356851570, tag `v0.1.0`, commit `7b00b83`) failed before
+packaging; no release was created. `go mod tidy` did not change either module
+file. The Fedora container's runner-owned workspace was not trusted by later
+Git commands: checkout's safe-directory entry existed only in its temporary
+configuration. Git's two-path diff fell back to comparing `go.mod` with `go.sum`
+outside a recognized repository. Their logged blob IDs matched the committed
+files. A Fedora 44/Go 1.27.0 cold-cache reproduction confirmed identical files
+before/after tidy and the ownership error; trusting just the workspace fixed it.
+Earlier local checks used same-owner checkouts, so cold caches did not expose
+this container ownership difference.
+
+Both workflows now trust only `$GITHUB_WORKSPACE` for subsequent Git commands;
+credentials remain unpersisted. Ordinary pushes/PRs also test in Fedora 44, so
+this environment is exercised before tagging. `make check-modules` first
+requires a recognized Git checkout, verifies/tidies modules, then compares both
+files against `HEAD` (including staged changes). `make check` runs that gate
+before tests. Tests cover missing checkout, staged/unstaged module edits, and
+clean checkouts containing committed untidy input. Repeat release validation
+from a fresh clone with the pinned toolchain; a cold Go cache alone is not a
+substitute for reproducing the CI checkout and user/ownership setup.
+
+The unrelated Node 20 annotation did not cause the failure; the hosted runner
+already ran those actions under Node 24. Official checkout v7.0.1 and setup-go
+v7.0.0 declare Node 24, but their major-version updates are deferred to a
+separate pinned-action change with hosted validation. No action pins were
+changed as part of the ownership fix. Keep the public `v0.1.0` tag immutable;
+after the fix passes hosted branch CI, use a new version such as `v0.1.1`.
 
 Use [the v0.1.0 release notes](releases/v0.1.0.md) when reviewing that draft:
 `gh release edit v0.1.0 --notes-file docs/releases/v0.1.0.md`.
