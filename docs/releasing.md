@@ -70,6 +70,13 @@ match. CI checks out the event's commit, runs the full quality gates, builds in
 a Fedora 44 container with the pinned Go toolchain, inspects the package, and
 checks SHA-256 sums. It builds the artifacts twice and requires identical checksums. Ordinary pushes/PRs run tests and never publish.
 
+The upload uses the exact `dist/$RELEASE_TAG/` directory, without a wildcard:
+its three files become the artifact root. Downloading into `artifacts/` must
+produce `artifacts/SHA256SUMS` and the matching version's tarball and RPM directly.
+The publish preflight rejects extra files, nesting, missing/misnamed files and
+checksum failures before contacting the release API. `make check` exercises
+these commands and asserts the workflow's upload/download paths.
+
 A separate job with GitHub's built-in token creates a **draft** GitHub release
 only after those checks succeed. Review the draft's assets and notes, then
 publish it manually in GitHub. No third-party publishing secret is needed.

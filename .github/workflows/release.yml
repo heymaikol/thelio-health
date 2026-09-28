@@ -46,7 +46,8 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release
-          path: dist/v*/
+          # Upload this directory’s contents as a flat artifact root.
+          path: dist/${{ github.ref_name }}/
           if-no-files-found: error
   publish:
     needs: build
@@ -58,6 +59,27 @@ jobs:
         with:
           name: release
           path: artifacts
+      - name: Verify flat release artifact
+        working-directory: artifacts
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          version=${RELEASE_TAG#v}
+          shopt -s nullglob dotglob
+          files=(*)
+          expected=(SHA256SUMS "thelio-health-$version-1.x86_64.rpm" "thelio-health_${version}_linux_amd64.tar.gz")
+          if [ "${#files[@]}" -ne 3 ]; then
+            printf 'Expected exactly three flat release files; found: %s\n' "${files[*]}" >&2
+            exit 1
+          fi
+          for file in "${expected[@]}"; do
+            if [ ! -f "$file" ] || [ -L "$file" ]; then
+              printf 'Missing regular release file: %s (artifact must be flat)\n' "$file" >&2
+              exit 1
+            fi
+          done
+          sha256sum --check SHA256SUMS
       - name: Create a draft for final human review
         working-directory: artifacts
         env:
@@ -66,7 +88,6 @@ jobs:
           RELEASE_COMMIT: ${{ github.sha }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          sha256sum --check SHA256SUMS
           test "$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)" = "$RELEASE_COMMIT"
           gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" \
             --notes 'Initial supported target: Fedora 44 Linux x86_64. Verify downloads with SHA256SUMS. See the bundled README for installation and privilege boundaries.' \
